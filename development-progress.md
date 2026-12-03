@@ -30,8 +30,8 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 | IMG_0453.mov | `1mwbBSTHlvfpotpKkDq7c-y9sZGVuD5Ry` | 雙打，高處斜角，有聲音，約 60 秒 |
 | IMG_0457.mov | `1ILeMwG6XCTjvgMkZFXUD0fvho2Net2Tz` | 雙打，同角度，有聲音，約 60 秒 |
 | Test.mp4 | `13UZ6wBqrPmwzpeQBgPAq7QL3142JEi6R` | 單打，側面，無聲音，60fps，約 42 秒，有旋轉資訊 |
-| IMG_7785.MOV | `1oHLHZgPoi7OCY92pFuCZTEdZhxwHcDUL` | 約 2.4 GB（2026-12-02 新增，內容待使用者說明；長影片測試用） |
-| IMG_7786.MOV | `1Ha-J1WQr35LC8ItGnxR_wjFeZ2z7xHqq` | 約 1.3 GB（2026-12-02 新增，內容待使用者說明；長影片測試用） |
+| IMG_7785.MOV | `1oHLHZgPoi7OCY92pFuCZTEdZhxwHcDUL` | 單打，整場比賽，約 2.4 GB（長影片測試用，平常只截小段） |
+| IMG_7786.MOV | `1Ha-J1WQr35LC8ItGnxR_wjFeZ2z7xHqq` | 單打，整場比賽，約 1.3 GB（長影片測試用，平常只截小段） |
 
 影片不要 commit 進 repo，下載到暫存資料夾使用。參考答案見規格第 11 節。
 
