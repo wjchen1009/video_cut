@@ -1,0 +1,36 @@
+{
+  "video": "IMG_0453.mov",
+  "source": "windows-auto-rally-editor-spec.md 第 11 節（人工逐格判斷，誤差約 ±0.25～0.5 秒）",
+  "points": [
+    {
+      "toss": 4.75,
+      "last_hit": 8.25,
+      "note": "8.5 裁判舉手"
+    },
+    {
+      "toss": 14.0,
+      "last_hit": 16.0,
+      "note": "13.25–14.25 裁判手臂側伸，可能是重發，待確認"
+    },
+    {
+      "toss": 21.0,
+      "last_hit": 24.5
+    },
+    {
+      "toss": 33.25,
+      "last_hit": 38.5
+    },
+    {
+      "toss": 48.75,
+      "last_hit": 52.75,
+      "note": "換近端發球"
+    }
+  ],
+  "interference": [
+    {
+      "start": 40,
+      "end": 43,
+      "note": "隔壁桌規律擊球聲，主球桌選手在撿球、走動"
+    }
+  ]
+}

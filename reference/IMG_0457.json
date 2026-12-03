@@ -1,0 +1,29 @@
+{
+  "video": "IMG_0457.mov",
+  "source": "windows-auto-rally-editor-spec.md 第 11 節（人工逐格判斷，誤差約 ±0.25～0.5 秒）",
+  "points": [
+    {
+      "toss": 5.5,
+      "last_hit": 8.5,
+      "note": "發球員從 2.5 起長時間彎腰準備；9.25 裁判舉手"
+    },
+    {
+      "toss": 23.5,
+      "last_hit": 26.0
+    },
+    {
+      "toss": 33.0,
+      "last_hit": 36.25
+    },
+    {
+      "toss": 42.5,
+      "last_hit": 46.25,
+      "note": "47.25–48.5 裁判手臂側伸"
+    },
+    {
+      "toss": 55.25,
+      "last_hit": 58.5,
+      "note": "近端發球"
+    }
+  ]
+}

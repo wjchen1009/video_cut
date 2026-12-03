@@ -1,0 +1,26 @@
+{
+  "video": "Test.mp4",
+  "source": "windows-auto-rally-editor-spec.md 第 11 節（人工逐格判斷，誤差約 ±0.25～0.5 秒）",
+  "points": [
+    {
+      "toss": null,
+      "last_hit": 3.75,
+      "note": "影片開始時已在對打"
+    },
+    {
+      "toss": 13.25,
+      "last_hit": 17.0,
+      "note": "遠端發球"
+    },
+    {
+      "toss": 26.0,
+      "last_hit": 28.25,
+      "note": "近端發球，短回合"
+    },
+    {
+      "toss": 35.25,
+      "last_hit": 39.0,
+      "note": "近端發球"
+    }
+  ]
+}

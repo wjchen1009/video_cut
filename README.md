@@ -82,6 +82,14 @@ python -m rally_editor export 專案.json -o 剪輯版.mp4 [--video 原影片新
 ```
 只依專案檔剪輯，不重新分析（幾秒鐘就完成）。原影片搬家時用 `--video` 指定新位置。
 
+### 評估（和參考答案比對）
+```
+python -m rally_editor evaluate 專案.json [--output-video 剪輯版.mp4] [--reference reference/影片.json] [--save 報告.txt]
+```
+把專案檔和參考答案（`reference/<影片名稱>.json`，來自規格第 11 節）比對，列出每一分的開始／結束誤差，
+並檢查第 1 階段驗收標準：不漏分、不多分、多數起訖點在 ±0.5 秒內且都不超過 ±1 秒、誤差大的分有標 🟡／🔴、
+（有給剪輯版時）畫質與原影片一致。合格時結束碼 0，不合格 2。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -99,6 +107,8 @@ rally_editor/        程式本體
   refine.py          精修起訖點、套用剪輯規則
   confidence.py      信心分數
   project.py         專案檔（存檔、讀取、輸出）
+  evaluate.py        評估（與參考答案比對）
+reference/           測試影片的參考答案（JSON）
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```

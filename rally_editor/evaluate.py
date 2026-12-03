@@ -1,0 +1,147 @@
+"""評估：把專案檔（自動剪輯結果）和參考答案（規格第 11 節）比對，檢查第 1 階段驗收標準（規格第 12 節）。
+
+參考答案只有「拋球」和「最後一拍」，理想的剪輯範圍依剪輯規則換算：
+  開始 = 拋球 − 1 秒（影片開頭就在對打的分 = 0 秒）
+  結束 = 最後一拍 + 1 秒（情況 B；目前程式還不判斷裁判／計分板，一律用情況 B）
+
+驗收標準：
+  1. 不漏分、不多分
+  2. 起訖點：多數（超過一半）在 ±0.5 秒內，全部不超過 ±1 秒
+  3. 誤差超過 0.5 秒的分必須標為 🟡 或 🔴
+  4. （有給輸出影片時）解析度、影格率、色彩範圍與原影片一致
+"""
+
+import json
+from dataclasses import dataclass, field
+
+from rally_editor.project import Project, ProjectPoint
+
+LEAD, TAIL = 1.0, 1.0
+GOOD, MAX = 0.5, 1.0
+
+
+@dataclass
+class Match:
+    ref_index: int                    # 參考答案第幾分（1 起算）；None = 多出來的分
+    ref: dict | None
+    point: ProjectPoint | None        # None = 漏掉
+    start_error: float | None = None  # 剪輯開始 − 理想開始（負 = 太早，正 = 太晚，會剪掉拋球）
+    end_error: float | None = None    # 剪輯結束 − 理想結束（負 = 太早，會剪掉最後一拍）
+    toss_error: float | None = None   # 估計拋球 − 參考拋球
+    last_hit_error: float | None = None
+
+    @property
+    def max_error(self) -> float:
+        errs = [abs(e) for e in (self.start_error, self.end_error) if e is not None]
+        return max(errs) if errs else 0.0
+
+
+@dataclass
+class Report:
+    video: str
+    matches: list[Match]
+    checks: list[tuple[str, bool, str]] = field(default_factory=list)  # （項目, 是否通過, 說明）
+
+    @property
+    def passed(self) -> bool:
+        return all(ok for _, ok, _ in self.checks)
+
+
+def load_reference(path: str) -> dict:
+    with open(path, encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+def _ideal(ref: dict) -> tuple[float, float]:
+    start = 0.0 if ref.get("toss") is None else max(0.0, ref["toss"] - LEAD)
+    return start, ref["last_hit"] + TAIL
+
+
+def match_points(project: Project, reference: dict) -> list[Match]:
+    """依時間重疊配對：參考答案的「拋球～最後一拍」和程式的剪輯範圍重疊最多的配成一對。"""
+    points = sorted((p for p in project.points if p.keep), key=lambda p: p.clip_start)
+    used: set[int] = set()
+    matches = []
+    for i, ref in enumerate(reference["points"], 1):
+        a = ref["toss"] if ref.get("toss") is not None else 0.0
+        b = ref["last_hit"]
+        best, best_overlap = None, 0.0
+        for j, p in enumerate(points):
+            overlap = min(b, p.clip_end) - max(a, p.clip_start)
+            if j not in used and overlap > best_overlap:
+                best, best_overlap = j, overlap
+        if best is None:
+            matches.append(Match(i, ref, None))
+            continue
+        used.add(best)
+        p = points[best]
+        ideal_start, ideal_end = _ideal(ref)
+        matches.append(Match(
+            i, ref, p,
+            start_error=p.clip_start - ideal_start, end_error=p.clip_end - ideal_end,
+            toss_error=None if ref.get("toss") is None else p.toss - ref["toss"],
+            last_hit_error=p.last_hit - ref["last_hit"]))
+    for j, p in enumerate(points):
+        if j not in used:
+            matches.append(Match(None, None, p))
+    return matches
+
+
+def evaluate(project: Project, reference: dict, output_info=None, source_info=None) -> Report:
+    matches = match_points(project, reference)
+    report = Report(reference.get("video", ""), matches)
+    missed = [m.ref_index for m in matches if m.point is None]
+    extra = [m for m in matches if m.ref is None]
+    report.checks.append(("不漏分", not missed, f"漏掉第 {'、'.join(map(str, missed))} 分" if missed else "全部找到"))
+    report.checks.append(("不多分", not extra,
+                          "多出 " + "、".join(f"{m.point.clip_start:.1f}–{m.point.clip_end:.1f} 秒" for m in extra)
+                          if extra else "沒有多切"))
+
+    errors = [abs(e) for m in matches if m.point and m.ref for e in (m.start_error, m.end_error) if e is not None]
+    good = sum(e <= GOOD for e in errors)
+    worst = max(errors) if errors else 0.0
+    report.checks.append(("多數起訖點在 ±0.5 秒內", bool(errors) and good * 2 > len(errors),
+                          f"{good}/{len(errors)} 個在 ±0.5 秒內"))
+    report.checks.append(("起訖點都不超過 ±1 秒", worst <= MAX, f"最大誤差 {worst:.2f} 秒"))
+
+    unflagged = [m.ref_index for m in matches if m.point and m.ref and m.max_error > GOOD
+                 and m.point.confidence not in ("🟡", "🔴")]
+    report.checks.append(("誤差大的分有標 🟡／🔴", not unflagged,
+                          f"第 {'、'.join(map(str, unflagged))} 分誤差超過 0.5 秒卻是 🟢" if unflagged else "都有標出"))
+
+    if output_info is not None and source_info is not None:
+        same_size = output_info.display_size == source_info.display_size
+        same_fps = abs(output_info.fps - source_info.fps) < 0.5
+        same_range = output_info.is_full_range == source_info.is_full_range
+        detail = (f"解析度 {output_info.display_size[0]}×{output_info.display_size[1]}"
+                  f"{'' if same_size else '（不同）'}，影格率 {output_info.fps:.2f}{'' if same_fps else '（不同）'}，"
+                  f"{'全範圍' if output_info.is_full_range else '有限範圍'}色彩{'' if same_range else '（不同）'}")
+        report.checks.append(("畫質與原影片一致", same_size and same_fps and same_range, detail))
+    return report
+
+
+def format_report(report: Report) -> str:
+    f = lambda v: "   -  " if v is None else f"{v:+6.2f}"
+    lines = [f"影片：{report.video}", "",
+             " 分  參考 拋球→最後一拍    程式剪輯範圍         開始誤差 結束誤差 拋球誤差 末拍誤差 信心",
+             "（誤差：負 = 太早，正 = 太晚；開始太晚會剪掉拋球，結束太早會剪掉最後一拍）"]
+    for m in report.matches:
+        if m.ref is None:
+            p = m.point
+            lines.append(f"  +  （參考答案沒有）       {p.clip_start:7.2f}–{p.clip_end:7.2f}   多出來的分 {p.confidence}")
+            continue
+        toss = "開頭" if m.ref.get("toss") is None else f"{m.ref['toss']:.2f}"
+        ref_text = f"{toss:>6}→{m.ref['last_hit']:6.2f}"
+        if m.point is None:
+            lines.append(f"{m.ref_index:3d}  {ref_text}        （漏掉）")
+            continue
+        flag = " ⚠" if m.max_error > MAX else (" △" if m.max_error > GOOD else "")
+        lines.append(f"{m.ref_index:3d}  {ref_text}        {m.point.clip_start:7.2f}–{m.point.clip_end:7.2f}   "
+                     f"{f(m.start_error)}  {f(m.end_error)}  {f(m.toss_error)}  {f(m.last_hit_error)}  "
+                     f"{m.point.confidence}{flag}")
+    lines.append("")
+    lines.append("驗收標準（規格第 12 節）：")
+    for name, ok, detail in report.checks:
+        lines.append(f"  {'✅' if ok else '❌'} {name}：{detail}")
+    lines.append(f"結果：{'合格' if report.passed else '不合格'}")
+    return "\n".join(lines)

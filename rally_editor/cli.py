@@ -205,6 +205,30 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    from rally_editor.evaluate import evaluate, format_report, load_reference
+    from rally_editor.project import load_project
+    project = load_project(args.project)
+    ref_path = args.reference
+    if not ref_path:
+        name = os.path.splitext(os.path.basename(project.video))[0]
+        ref_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reference", name + ".json")
+        if not os.path.isfile(ref_path):
+            raise FileNotFoundError(f"找不到 {name} 的參考答案，請用 --reference 指定")
+    output_info = source_info = None
+    if args.output_video:
+        output_info = probe(args.output_video, check_silence=False)
+        source_info = probe(args.video or project.video, check_silence=False)
+    report = evaluate(project, load_reference(ref_path), output_info, source_info)
+    text = format_report(report)
+    print(text)
+    if args.save:
+        with open(args.save, "w", encoding="utf-8-sig") as f:
+            f.write(text + "\n")
+        print(f"評估報告：{args.save}")
+    return 0 if report.passed else 2
+
+
 def cmd_rallies(args: argparse.Namespace) -> int:
     from rally_editor.cutter import Segment
     from rally_editor.pose import PoseSettings, analyze_poses
@@ -340,6 +364,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
     p_ex.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
     p_ex.set_defaults(func=cmd_export)
+
+    p_ev = sub.add_parser("evaluate", help="把專案檔和參考答案比對，檢查驗收標準")
+    p_ev.add_argument("project", help="專案檔（.json）")
+    p_ev.add_argument("--reference", help="參考答案（預設 reference/<影片名稱>.json）")
+    p_ev.add_argument("--output-video", help="剪輯版影片；有的話也檢查畫質是否和原影片一致")
+    p_ev.add_argument("--video", help="原影片的新位置（影片搬家時用）")
+    p_ev.add_argument("--save", help="把評估報告存成文字檔")
+    p_ev.set_defaults(func=cmd_evaluate)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")
