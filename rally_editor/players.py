@@ -61,6 +61,36 @@ class PlayerFilterSettings:
     max_players: int = 4       # 最多保留幾人（雙打 4 人），多的依離球桌中心遠近淘汰
 
 
+def _in_polygon(x: float, y: float, poly) -> bool:
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def player_zones(cal: Calibration) -> list[list[tuple[float, float]]] | None:
+    """標定檔選填的「兩端選手活動區域」（畫面座標多邊形）。
+    鏡頭角度很低時（桌面在畫面上很扁），球桌座標換算誤差很大，改用這兩個區域判斷選手與端別。"""
+    zones = cal.extra.get("player_zones")
+    if not zones or len(zones) != 2:
+        return None
+    return [[(float(x), float(y)) for x, y in z] for z in zones]
+
+
+def zone_of(cal: Calibration, box) -> int | None:
+    """人在第幾個選手區域（0／1），用人框的腰部（框高一半）判斷；不在任何區域 → None。"""
+    zones = player_zones(cal)
+    if zones is None:
+        return None
+    x, y, w, h = box
+    px, py = x + w / 2, y + h * 0.5
+    for i, z in enumerate(zones):
+        if _in_polygon(px, py, z):
+            return i
+    return None
+
+
 class PlayerFilter:
     def __init__(self, cal: Calibration, settings: PlayerFilterSettings | None = None, tracker=None):
         """tracker（tracking.CameraTracker）：鏡頭會動時，每格先追蹤再篩選。"""
@@ -99,6 +129,11 @@ class PlayerFilter:
         """離球桌區域的「標準化距離」；None 表示不在範圍內。"""
         if self._in_umpire_box(box):
             return None
+        if player_zones(self.cal) is not None:
+            # 有畫選手區域：在區域內就算，越大（越近鏡頭、越像主選手）越優先
+            if zone_of(self.cal, box) is None:
+                return None
+            return 1.0 / (1.0 + box[2] * box[3])
         s = self.settings
         L, W = self.table_position(box)
         dl = max(0.0, -L, L - TABLE_LENGTH) / s.end_margin

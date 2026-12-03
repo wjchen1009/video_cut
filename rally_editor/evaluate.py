@@ -6,7 +6,7 @@
 
 驗收標準：
   1. 不漏分、不多分
-  2. 開始點「寧早勿晚」（使用者 2026-12 決定）：最多晚 0.5 秒（不剪掉拋球）、最多早 3 秒
+  2. 開始點「寧早勿晚」（使用者 2026-12 決定）：最多晚 0.5 秒（不剪掉拋球）、最多早 3.5 秒
      結束點：多數（超過一半）在 ±0.5 秒內，全部不超過 ±1 秒
   3. 誤差超過 0.5 秒的分必須標為 🟡 或 🔴
   4. （有給輸出影片時）解析度、影格率、色彩範圍與原影片一致
@@ -19,7 +19,7 @@ from rally_editor.project import Project, ProjectPoint
 
 LEAD, TAIL = 1.0, 1.0
 GOOD, MAX = 0.5, 1.0            # 結束點
-START_LATE, START_EARLY = 0.5, 3.0  # 開始點：最多晚、最多早
+START_LATE, START_EARLY = 0.5, 3.5  # 開始點：最多晚、最多早（使用者決定放寬到 3.5 秒）
 
 
 @dataclass
@@ -111,7 +111,7 @@ def evaluate(project: Project, reference: dict, output_info=None, source_info=No
     found = [m for m in matches if m.point and m.ref]
     starts = [m.start_error for m in found if m.start_error is not None]
     bad_start = [m.ref_index for m in found if not m.start_ok]
-    report.checks.append(("開始點不晚於 0.5 秒、不早於 3 秒", not bad_start,
+    report.checks.append(("開始點不晚於 0.5 秒、不早於 3.5 秒", not bad_start,
                           (f"第 {'、'.join(map(str, bad_start))} 分超出；" if bad_start else "")
                           + (f"最晚 {max(starts):+.2f}、最早 {min(starts):+.2f} 秒" if starts else "")))
     ends = [abs(m.end_error) for m in found if m.end_error is not None]

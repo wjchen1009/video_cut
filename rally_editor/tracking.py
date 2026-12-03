@@ -58,6 +58,9 @@ def transform_calibration(cal: Calibration, h: np.ndarray) -> Calibration:
         pts = transform_points(h, [(b.x, b.y), (b.x + b.w, b.y), (b.x + b.w, b.y + b.h), (b.x, b.y + b.h)])
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         return Box(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+    extra = dict(cal.extra)
+    if extra.get("player_zones"):
+        extra["player_zones"] = [transform_points(h, z) for z in extra["player_zones"]]
     return Calibration(cal.frame_width, cal.frame_height, transform_points(h, cal.table),
                        box(cal.umpire), box(cal.scoreboard), cal.source_video,
-                       cal.reference_time, cal.note, dict(cal.extra))
+                       cal.reference_time, cal.note, extra)

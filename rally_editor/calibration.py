@@ -63,9 +63,12 @@ class Calibration:
         """套用到不同解析度（同角度）的影片時，依比例換算座標。"""
         sx, sy = width / self.frame_width, height / self.frame_height
         scale = lambda b: Box(b.x * sx, b.y * sy, b.w * sx, b.h * sy) if b else None
+        extra = dict(self.extra)
+        if extra.get("player_zones"):
+            extra["player_zones"] = [[(x * sx, y * sy) for x, y in z] for z in extra["player_zones"]]
         return Calibration(width, height, [(x * sx, y * sy) for x, y in self.table],
                            scale(self.umpire), scale(self.scoreboard),
-                           self.source_video, self.reference_time, self.note, dict(self.extra))
+                           self.source_video, self.reference_time, self.note, extra)
 
     def contains(self, x: float, y: float, margin: float = 0.0) -> bool:
         """點是否在球桌範圍內（margin > 0 時往外擴，以球桌對角線長度的比例計）。"""
@@ -207,6 +210,9 @@ def render_reference(image: Image.Image, cal: Calibration | None = None, grid: i
         for name, (x, y) in zip(CORNER_LABELS, cal.table):
             draw.ellipse((x - r, y - r, x + r, y + r), fill=(255, 0, 0, 255))
             label((x + r + 2, y + r + 2), f"{name} ({x:.0f},{y:.0f})", (255, 255, 255))
+        for i, zone in enumerate(cal.extra.get("player_zones") or []):
+            draw.polygon([tuple(p) for p in zone], outline=(255, 128, 0, 255), width=line_w)
+            label(tuple(zone[0]), f"Player zone {i + 1}", (255, 160, 0))
         for name, box, color in (("Umpire", cal.umpire, (0, 200, 255, 255)),
                                  ("Scoreboard", cal.scoreboard, (255, 0, 255, 255))):
             if box:

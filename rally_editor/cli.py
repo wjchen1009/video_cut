@@ -78,6 +78,11 @@ def cmd_calib(args: argparse.Namespace) -> int:
     extra = {"reference_image": os.path.basename(base) + "_參考畫面.jpg"}
     if args.long_side != "auto":
         extra["long_side"] = args.long_side
+    if args.zones:
+        zones = [parse_points(z) for z in args.zones.split("|")]
+        if len(zones) != 2 or any(len(z) < 3 for z in zones):
+            raise ValueError("選手區域要剛好兩個多邊形，每個至少 3 點，用 | 分開")
+        extra["player_zones"] = [[list(p) for p in z] for z in zones]
     cal = Calibration(image.width, image.height, parse_points(args.table),
                       parse_box(args.umpire) if args.umpire else None,
                       parse_box(args.scoreboard) if args.scoreboard else None,
@@ -300,6 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_calib.add_argument("-t", "--time", type=parse_time, default=1.0, help="預覽用的畫面時間")
     p_calib.add_argument("--grid", type=int, default=100, help="預覽圖格線間距（0 = 不畫）")
     p_calib.add_argument("--note", help="備註，例如場地名稱")
+    p_calib.add_argument("--zones", help='選填：兩端選手活動區域（鏡頭很低時用），例如 "x,y x,y x,y x,y | x,y x,y x,y x,y"')
     p_calib.add_argument("--long-side", default="auto", choices=["auto", "top", "left"],
                          help="球桌長邊：top＝左上到右上那邊、left＝左上到左下那邊（預設依畫面長度自動判斷）")
     p_calib.set_defaults(func=cmd_calib)

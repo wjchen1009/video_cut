@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from rally_editor.calibration import Calibration
-from rally_editor.players import TABLE_LENGTH, TableGeometry
+from rally_editor.players import TABLE_LENGTH, TableGeometry, player_zones, zone_of
 from rally_editor.pose import FramePoses
 
 RALLY, SERVE, IDLE, UNKNOWN = "rally", "serve", "idle", "unknown"
@@ -105,8 +105,12 @@ def classify(frames: list[FramePoses], cal: Calibration, settings: StateSettings
         players, current = [], []
         for p in f.people:
             x, y, w, hgt = p.box
-            L, _ = geometry.to_table(x + w / 2, y + hgt)
-            end = 0 if L < TABLE_LENGTH / 2 else 1
+            if player_zones(frame_cal) is not None:
+                end = zone_of(frame_cal, p.box)
+                end = 0 if end is None else end
+            else:
+                L, _ = geometry.to_table(x + w / 2, y + hgt)
+                end = 0 if L < TABLE_LENGTH / 2 else 1
             if p.landmarks is None:
                 players.append(PlayerFeatures(end, None, None, False, False, None))
                 continue
