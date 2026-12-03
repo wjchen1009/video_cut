@@ -182,6 +182,7 @@ def cmd_rallies(args: argparse.Namespace) -> int:
     from rally_editor.cutter import Segment
     from rally_editor.pose import PoseSettings, analyze_poses
     from rally_editor.rallies import RallySettings, find_rallies
+    from rally_editor.confidence import GREEN, RED, YELLOW, assess, worst
     from rally_editor.refine import refine_points
     from rally_editor.states import classify
 
@@ -198,23 +199,29 @@ def cmd_rallies(args: argparse.Namespace) -> int:
         from rally_editor.audio import detect_hits
         hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
     points = refine_points(rallies, hits, duration)
+    grades = assess(points, hits)
     print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無，只靠姿勢'}；結束判斷一律用情況 B）")
-    for i, p in enumerate(points, 1):
-        note = "；".join(p.notes)
-        print(f"  {i:3d}. 拋球 {_format_time(p.toss)}（{p.toss_source}） 最後一拍 {_format_time(p.last_hit)}（{p.last_hit_source}）"
-              f" ｜ 剪輯 {_format_time(p.clip_start)} - {_format_time(p.clip_end)}{'　⚠ ' + note if note else ''}")
+    for i, (p, (level, reasons)) in enumerate(zip(points, grades), 1):
+        print(f"  {i:3d}. {level} 拋球 {_format_time(p.toss)}（{p.toss_source}） 最後一拍 {_format_time(p.last_hit)}（{p.last_hit_source}）"
+              f" ｜ 剪輯 {_format_time(p.clip_start)} - {_format_time(p.clip_end)}")
+        for reason in reasons:
+            print(f"         - {reason}")
+    counts = {lv: sum(1 for g, _ in grades if g == lv) for lv in (GREEN, YELLOW, RED)}
+    print(f"信心：🟢 {counts[GREEN]}　🟡 {counts[YELLOW]}　🔴 {counts[RED]}")
     if args.cut and points:
         settings = EncodeSettings(crf=args.crf, preset=args.preset)
         cut = cut_video(args.video, [Segment(p.clip_start, p.clip_end) for p in points], args.cut, settings)
         # 剪輯範圍重疊時會被合併成一段，依原影片時間對回各分
         records = []
         for c in cut:
-            inside = [p for p in points if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]
-            notes = [n for p in inside for n in p.notes]
-            if len(inside) > 1:
-                notes.insert(0, f"{len(inside)} 分的剪輯範圍重疊，合併成一段")
-            records.append(ClipRecord(c, end_case="B", review=any(p.needs_review for p in inside),
-                                      note="；".join(notes)))
+            idx = [i for i, p in enumerate(points)
+                   if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]
+            notes = [n for i in idx for n in grades[i][1]]
+            if len(idx) > 1:
+                notes.insert(0, f"{len(idx)} 分的剪輯範圍重疊，合併成一段")
+            level = worst([grades[i][0] for i in idx])
+            records.append(ClipRecord(c, end_case="B", confidence=level, review=level == RED,
+                                      note="；".join(dict.fromkeys(notes))))
         base = os.path.splitext(args.cut)[0]
         write_csv(records, base + "_時間碼.csv")
         write_text(records, base + "_時間碼.txt", os.path.basename(args.video), os.path.basename(args.cut))

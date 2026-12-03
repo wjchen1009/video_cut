@@ -87,6 +87,9 @@ def format_text(records: list[ClipRecord], source_name: str = "", output_name: s
     if review:
         lines.append("")
         lines.append("需要檢查的段落：" + "、".join(str(i) for i in review))
+    unsure = [i for i, r in enumerate(records, 1) if r.confidence == "🟡"]
+    if unsure:
+        lines.append("不太確定的段落（有空再看）：" + "、".join(str(i) for i in unsure))
     return "\n".join(lines) + "\n"
 
 
