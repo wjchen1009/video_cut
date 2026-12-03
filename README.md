@@ -54,6 +54,13 @@ python -m rally_editor pose <影片檔> [-s 開始] [-e 結束] [--fps 5] [--pre
 有參考畫面時會自動做**鏡頭追蹤**：每格比對參考畫面算出鏡頭移動，球桌、裁判框、計分板框跟著移（`--no-tracking` 關閉）。
 結果以 60 秒為一塊快取在本機（Windows：`%LOCALAPPDATA%\rally_editor\cache`，可用 `--cache-dir` 改），重跑或中斷後接續只算沒算過的部分。
 
+### 選手狀態判斷
+```
+python -m rally_editor states <影片檔> -c 標定檔 [-s 開始] [-e 結束] [--max-players 4] [-o 狀態.csv]
+```
+依姿勢（膝蓋彎曲、上身前傾、是否在撿東西、動作量）判斷每一格是 對打（R）／發球準備（S）／空檔（.），印出文字時間軸。
+姿勢結果沿用 `pose` 的快取。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -66,6 +73,7 @@ rally_editor/        程式本體
   pose.py            姿勢偵測與快取
   players.py         選手篩選（球桌座標換算）
   tracking.py        鏡頭追蹤
+  states.py          選手狀態判斷
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```
