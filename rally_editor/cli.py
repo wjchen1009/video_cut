@@ -2,17 +2,14 @@
 
 import argparse
 import json
+import os
 import sys
 
 from rally_editor import __version__
 from rally_editor.cutter import EncodeSettings, cut_video, parse_segments
+from rally_editor.timecodes import ClipRecord, format_text, write_csv, write_text
+from rally_editor.timecodes import format_time as _format_time
 from rally_editor.video_info import probe
-
-
-def _format_time(seconds: float) -> str:
-    m, s = divmod(seconds, 60)
-    h, m = divmod(int(m), 60)
-    return f"{h:02d}:{m:02d}:{s:06.3f}"
 
 
 def cmd_info(args: argparse.Namespace) -> int:
@@ -49,10 +46,15 @@ def cmd_cut(args: argparse.Namespace) -> int:
         print(f"[{i}/{total}] 編碼 {_format_time(seg.start)} - {_format_time(seg.end)}", flush=True)
 
     clips = cut_video(args.video, segments, args.output, settings, progress)
-    print(f"完成：{args.output}（{len(clips)} 段，共 {clips[-1].edited_end:.3f} 秒）")
-    for i, c in enumerate(clips, 1):
-        print(f"  {i:3d}. 原片 {_format_time(c.source.start)} - {_format_time(c.source.end)}"
-              f" ｜ 剪輯版 {_format_time(c.edited_start)} - {_format_time(c.edited_end)}")
+    records = [ClipRecord(c) for c in clips]
+    print(f"完成：{args.output}")
+    print(format_text(records), end="")
+    if not args.no_list:
+        base = os.path.splitext(args.output)[0]
+        names = (os.path.basename(args.video), os.path.basename(args.output))
+        write_csv(records, base + "_時間碼.csv")
+        write_text(records, base + "_時間碼.txt", *names)
+        print(f"時間碼清單：{base}_時間碼.csv、{base}_時間碼.txt")
     return 0
 
 
@@ -73,6 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cut.add_argument("-f", "--segments-file", help="時間區間檔，每行一段「開始-結束」")
     p_cut.add_argument("--crf", type=int, default=18, help="畫質（越小越好，預設 18）")
     p_cut.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
+    p_cut.add_argument("--no-list", action="store_true", help="不輸出時間碼清單（CSV／文字檔）")
     p_cut.set_defaults(func=cmd_cut)
     return parser
 
