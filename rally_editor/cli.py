@@ -10,7 +10,8 @@ import numpy as np
 from rally_editor import __version__
 from rally_editor.audio import HitSettings, detect_hits, write_hits_csv
 from rally_editor.calibration import (Calibration, extract_frame, load_calibration, parse_box,
-                                     parse_points, render_reference, save_calibration)
+                                     parse_points, reference_image_path, render_reference,
+                                     save_calibration)
 from rally_editor.cutter import EncodeSettings, cut_video, parse_segments, parse_time
 from rally_editor.timecodes import ClipRecord, format_text, write_csv, write_text
 from rally_editor.timecodes import format_time as _format_time
@@ -73,11 +74,16 @@ def cmd_frame(args: argparse.Namespace) -> int:
 
 def cmd_calib(args: argparse.Namespace) -> int:
     image = extract_frame(args.video, args.time)
+    base = os.path.splitext(args.output)[0]
+    extra = {"reference_image": os.path.basename(base) + "_參考畫面.jpg"}
+    if args.long_side != "auto":
+        extra["long_side"] = args.long_side
     cal = Calibration(image.width, image.height, parse_points(args.table),
                       parse_box(args.umpire) if args.umpire else None,
                       parse_box(args.scoreboard) if args.scoreboard else None,
-                      os.path.basename(args.video), args.time, args.note or "")
+                      os.path.basename(args.video), args.time, args.note or "", extra)
     save_calibration(cal, args.output)
+    image.save(base + "_參考畫面.jpg", quality=92)  # 鏡頭追蹤用，不要刪除
     preview = os.path.splitext(args.output)[0] + "_預覽.png"
     render_reference(image, cal, args.grid).save(preview)
     print(f"標定檔：{args.output}")
@@ -103,6 +109,22 @@ def cmd_pose(args: argparse.Namespace) -> int:
     from rally_editor.pose import PoseSettings, analyze_poses, draw_poses
 
     settings = PoseSettings(sample_fps=args.fps, pose_model=args.model)
+    cal = load_calibration(args.calibration) if args.calibration else None
+    player_filter = None
+    if cal:
+        from rally_editor.players import PlayerFilter, PlayerFilterSettings
+        info = probe(args.video, check_silence=False)
+        ref_path = reference_image_path(args.calibration, cal)
+        cal = cal.scaled_to(*info.display_size)
+        tracker = None
+        if ref_path and os.path.isfile(ref_path) and not args.no_tracking:
+            from PIL import Image
+            from rally_editor.tracking import CameraTracker
+            ref = Image.open(ref_path).convert("RGB").resize(info.display_size)
+            tracker = CameraTracker(np.asarray(ref))
+        player_filter = PlayerFilter(cal, PlayerFilterSettings(max_players=args.max_players), tracker)
+        print(f"只保留主球桌附近的人（最多 {args.max_players} 人，球桌長邊：{player_filter.geometry.long_side}，"
+              f"鏡頭追蹤：{'開' if tracker else '關（標定檔沒有參考畫面）' if not args.no_tracking else '關'}）")
     t0 = _time.time()
 
     last = [-1.0]
@@ -112,7 +134,7 @@ def cmd_pose(args: argparse.Namespace) -> int:
             last[0] = t
             print(f"\r  分析中 {_format_time(min(t, end))} / {_format_time(end)}", end="", flush=True)
 
-    frames = analyze_poses(args.video, args.start, args.end, settings, args.cache_dir, progress)
+    frames = analyze_poses(args.video, args.start, args.end, settings, args.cache_dir, progress, player_filter)
     print()
     people = [len(f.people) for f in frames]
     posed = [sum(p.landmarks is not None for p in f.people) for f in frames]
@@ -121,7 +143,12 @@ def cmd_pose(args: argparse.Namespace) -> int:
     if args.preview and frames:
         target = args.preview_time if args.preview_time is not None else frames[0].time
         frame = min(frames, key=lambda f: abs(f.time - target))
-        draw_poses(extract_frame(args.video, frame.time), frame.people).save(args.preview)
+        image = extract_frame(args.video, frame.time)
+        if cal:
+            from rally_editor.tracking import transform_calibration
+            shown = transform_calibration(cal, frame.homography) if frame.homography is not None else cal
+            image = render_reference(image, shown, grid=0)
+        draw_poses(image, frame.people).save(args.preview)
         print(f"預覽圖：{args.preview}（時間 {_format_time(frame.time)}，{len(frame.people)} 人）")
     return 0
 
@@ -154,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_calib.add_argument("-t", "--time", type=parse_time, default=1.0, help="預覽用的畫面時間")
     p_calib.add_argument("--grid", type=int, default=100, help="預覽圖格線間距（0 = 不畫）")
     p_calib.add_argument("--note", help="備註，例如場地名稱")
+    p_calib.add_argument("--long-side", default="auto", choices=["auto", "top", "left"],
+                         help="球桌長邊：top＝左上到右上那邊、left＝左上到左下那邊（預設依畫面長度自動判斷）")
     p_calib.set_defaults(func=cmd_calib)
 
     p_hits = sub.add_parser("hits", help="偵測擊球聲，輸出時間點清單")
@@ -172,6 +201,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pose.add_argument("--fps", type=float, default=5.0, help="每秒取幾格（預設 5）")
     p_pose.add_argument("--model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
     p_pose.add_argument("--cache-dir", help="快取資料夾（預設在使用者的本機快取資料夾）")
+    p_pose.add_argument("-c", "--calibration", help="標定檔；有的話只保留主球桌附近的人（較快）")
+    p_pose.add_argument("--no-tracking", action="store_true", help="不做鏡頭追蹤（鏡頭完全固定時可省一點時間）")
+    p_pose.add_argument("--max-players", type=int, default=4, help="最多保留幾位選手（單打 2、雙打 4，預設 4）")
     p_pose.add_argument("--preview", help="輸出一張畫出骨架的預覽圖（.png）")
     p_pose.add_argument("--preview-time", type=parse_time, help="預覽圖的時間（預設第一格）")
     p_pose.set_defaults(func=cmd_pose)

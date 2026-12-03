@@ -34,6 +34,8 @@ python -m rally_editor frame <影片檔> -c 場地.json -o 檢查.png   # 畫出
 - 座標是轉正後畫面的像素（左上角為 0,0）。球桌四個角依畫面位置順時針輸入，例如 `--table "657,534 941,488 1152,662 922,764"`。
 - `calib` 會檢查角的順序與形狀，並在標定檔旁產生 `_預覽.png`，確認綠框貼齊球桌即可。
 - 同角度、不同解析度的影片可共用標定檔，程式會依比例換算。範例：`calibrations/IMG_0453.json`。
+- `calib` 也會存一張 `_參考畫面.jpg`（鏡頭追蹤用，請和標定檔放在一起，不要刪除）。
+- 球桌長邊預設依畫面長度自動判斷，判斷錯時加 `--long-side top`（左上→右上是長邊）或 `--long-side left`。
 
 ### 擊球聲偵測
 ```
@@ -48,6 +50,8 @@ python -m rally_editor pose <影片檔> [-s 開始] [-e 結束] [--fps 5] [--pre
 ```
 先找出畫面中的人（EfficientDet-Lite2），再對每個人裁切後跑 MediaPipe Pose，得到 33 個關節點。
 模型第一次使用時自動下載到 `models/`（可用環境變數 `RALLY_MODEL_DIR` 改位置）。
+加 `-c 標定檔`：只保留主球桌附近的人（`--max-players`，單打 2、雙打 4），也只對他們跑姿勢，速度快很多。
+有參考畫面時會自動做**鏡頭追蹤**：每格比對參考畫面算出鏡頭移動，球桌、裁判框、計分板框跟著移（`--no-tracking` 關閉）。
 結果以 60 秒為一塊快取在本機（Windows：`%LOCALAPPDATA%\rally_editor\cache`，可用 `--cache-dir` 改），重跑或中斷後接續只算沒算過的部分。
 
 ## 資料夾結構
@@ -60,6 +64,8 @@ rally_editor/        程式本體
   calibration.py     球桌標定檔（JSON）與參考畫面
   audio.py           擊球聲偵測
   pose.py            姿勢偵測與快取
+  players.py         選手篩選（球桌座標換算）
+  tracking.py        鏡頭追蹤
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```

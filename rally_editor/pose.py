@@ -29,7 +29,7 @@ MODEL_URLS = {
 }
 NUM_LANDMARKS = 33   # MediaPipe Pose 關節點數量
 BLOCK_SEC = 60.0     # 快取分塊長度
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 @dataclass
@@ -57,6 +57,7 @@ class Person:
 class FramePoses:
     time: float
     people: list[Person]
+    homography: np.ndarray | None = None  # 標定參考畫面 → 這一格（有鏡頭追蹤時）
 
 
 def model_dir() -> str:
@@ -111,10 +112,19 @@ class PoseDetector:
     def _image(self, array: np.ndarray):
         return self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(array))
 
-    def detect(self, frame: np.ndarray) -> list[Person]:
+    def detect(self, frame: np.ndarray, player_filter=None) -> tuple[list[Person], np.ndarray | None]:
+        """找人並偵測姿勢。有 player_filter 時只保留主球桌附近的人，也只對他們跑姿勢（省時間）。
+        回傳（人物清單, 鏡頭換算矩陣或 None）。"""
         h, w = frame.shape[:2]
         people = []
-        for det in self._detector.detect(self._image(frame)).detections:
+        homography = None
+        detections = self._detector.detect(self._image(frame)).detections
+        if player_filter is not None:
+            player_filter, homography = player_filter.at_frame(frame)
+            boxes = [(d.bounding_box.origin_x, d.bounding_box.origin_y,
+                      d.bounding_box.width, d.bounding_box.height) for d in detections]
+            detections = [detections[i] for i in player_filter.select_boxes(boxes)]
+        for det in detections:
             b = det.bounding_box
             cx, cy = b.origin_x + b.width / 2, b.origin_y + b.height / 2
             half = max(b.width, b.height) * self.settings.crop_scale / 2
@@ -130,7 +140,7 @@ class PoseDetector:
                         landmarks = None  # 骨架跑到旁邊重疊的人身上，視為失敗
             people.append(Person((float(b.origin_x), float(b.origin_y), float(b.width), float(b.height)),
                                  float(det.categories[0].score), landmarks))
-        return people
+        return people, homography
 
 
 def _inside_box(landmarks: np.ndarray, b, pad: float = 0.15, need: float = 0.7) -> bool:
@@ -187,11 +197,15 @@ def _pack(frames: list[FramePoses]) -> dict:
             "frame_idx": np.array(frame_idx, dtype=np.int32),
             "boxes": np.array(boxes, dtype=np.float32).reshape(-1, 4),
             "scores": np.array(scores, dtype=np.float32),
-            "landmarks": np.array(lms, dtype=np.float32).reshape(-1, NUM_LANDMARKS, 3)}
+            "landmarks": np.array(lms, dtype=np.float32).reshape(-1, NUM_LANDMARKS, 3),
+            "homography": np.array([f.homography if f.homography is not None else np.full((3, 3), np.nan)
+                                    for f in frames], dtype=np.float64).reshape(-1, 3, 3)}
 
 
 def _unpack(data) -> list[FramePoses]:
-    frames = [FramePoses(float(t), []) for t in data["times"]]
+    hs = data["homography"] if "homography" in data else [None] * len(data["times"])
+    frames = [FramePoses(float(t), [], None if h is None or np.isnan(h).any() else h)
+              for t, h in zip(data["times"], hs)]
     for i, box, score, lm in zip(data["frame_idx"], data["boxes"], data["scores"], data["landmarks"]):
         frames[i].people.append(Person(tuple(float(v) for v in box), float(score),
                                        None if np.isnan(lm).all() else lm))
@@ -200,16 +214,19 @@ def _unpack(data) -> list[FramePoses]:
 
 def analyze_poses(video: str, start: float = 0.0, end: float | None = None,
                   settings: PoseSettings | None = None, cache_dir: str | None = None,
-                  progress: Callable[[float, float], None] | None = None) -> list[FramePoses]:
+                  progress: Callable[[float, float], None] | None = None,
+                  player_filter=None) -> list[FramePoses]:
     """回傳 [start, end) 期間每個取樣格的人物與關節點。
 
     取樣時間固定在 區塊開頭 + k / fps 的格點上，所以不同次分析的結果可以合併。
     快取以 60 秒為一塊，每塊記錄已算過的格點；只計算還沒算過的部分。
+    player_filter（players.PlayerFilter）：只保留主球桌附近的人；不同標定使用不同快取。
     """
     settings = settings or PoseSettings()
     info = probe(video, check_silence=False)
     end = info.duration if end is None else min(end, info.duration)
-    folder = os.path.join(cache_dir or default_cache_dir(), _video_key(video), settings.key())
+    key = settings.key() + (f"_players_{player_filter.key()}" if player_filter else "_all")
+    folder = os.path.join(cache_dir or default_cache_dir(), _video_key(video), key)
     os.makedirs(folder, exist_ok=True)
     fps = settings.sample_fps
 
@@ -238,7 +255,8 @@ def analyze_poses(video: str, start: float = 0.0, end: float | None = None,
                                                            fps, info.display_size)):
                     k = m0 + i
                     if k not in cached:
-                        cached[k] = FramePoses(b_start + k / fps, detector.detect(image))
+                        people, homography = detector.detect(image, player_filter)
+                        cached[k] = FramePoses(b_start + k / fps, people, homography)
                     if progress:
                         progress(b_start + k / fps, end)
                 tmp = path + ".tmp.npz"

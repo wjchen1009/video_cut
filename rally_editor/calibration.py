@@ -6,6 +6,7 @@
 
 import io
 import json
+import os
 import subprocess
 from dataclasses import dataclass, field
 
@@ -145,6 +146,14 @@ def parse_box(text: str) -> Box:
     if len(values) != 4:
         raise ValueError(f"框的格式錯誤（應為 x,y,寬,高）：{text}")
     return Box(*values)
+
+
+def reference_image_path(cal_path: str, cal: Calibration) -> str | None:
+    """標定檔記錄的參考畫面（鏡頭追蹤用）路徑；相對於標定檔所在資料夾。"""
+    name = cal.extra.get("reference_image")
+    if not name:
+        return None
+    return os.path.join(os.path.dirname(os.path.abspath(cal_path)), name)
 
 
 def extract_frame(video: str, time: float) -> Image.Image:
