@@ -27,7 +27,9 @@ class RefineSettings:
     serve_silence: float = 0.8   # 發球聲前面要安靜多久
     toss_before_serve: float = 0.5  # 拋球大約在發球擊球前幾秒
     disagree: float = 1.0        # 聲音和姿勢相差超過幾秒就記在備註
-    pose_toss_early: float = 0.5 # 用姿勢估拋球時再往前幾秒（姿勢判斷的開始常偏晚）
+    pose_toss_early: float = 1.1 # 用姿勢估拋球時再往前幾秒（寧早勿晚）
+    prelude_gap: float = 2.0     # 擊球聲很少的短片段，若距離下一分不到此秒數 → 視為發球準備，併入下一分
+    prelude_hits: int = 4         # 少於此數的擊球聲才算「短片段」
 
 
 @dataclass
@@ -58,13 +60,41 @@ def _audio_serve(rally: RallyInterval, hits: list[float], s: RefineSettings) -> 
     return candidates[-1] if candidates else None
 
 
+def merge_preludes(rallies: list[RallyInterval], hits: list[float] | None,
+                   s: RefineSettings) -> tuple[list[RallyInterval], set[int]]:
+    """發球前的準備（雙方擺好姿勢但還沒發球）有時被切成獨立的一小段，緊接著才是真正的一分。
+    擊球聲很少、又緊接下一分的片段併入下一分（寧早勿晚；不刪除，避免把重發丟掉）。
+    回傳（新的區間清單, 併入了前段的區間索引）。沒有聲音時不合併。"""
+    if hits is None:
+        return rallies, set()
+    result: list[RallyInterval] = []
+    merged: set[int] = set()
+    pending: RallyInterval | None = None
+    for i, r in enumerate(rallies):
+        if pending is not None:
+            r = RallyInterval(pending.start, r.end, r.rally_ratio, max(r.unknown_ratio, pending.unknown_ratio),
+                              pending.starts_at_video_start, r.ends_at_video_end, r.needs_review)
+            merged.add(len(result))
+            pending = None
+        nxt = rallies[i + 1] if i + 1 < len(rallies) else None
+        n_hits = sum(1 for h in hits if r.start <= h <= r.end)
+        if nxt is not None and n_hits < s.prelude_hits and nxt.start - r.end <= s.prelude_gap:
+            pending = r
+            continue
+        result.append(r)
+    return result, merged
+
+
 def refine_points(rallies: list[RallyInterval], hits: list[float] | None, duration: float,
                   settings: RefineSettings | None = None) -> list[RefinedPoint]:
     """hits：擊球聲時間（秒，已排序）；影片沒有聲音時傳 None。"""
     s = settings or RefineSettings()
+    rallies, merged = merge_preludes(rallies, hits, s)
     points = []
-    for r in rallies:
+    for idx, r in enumerate(rallies):
         notes = []
+        if idx in merged:
+            notes.append("前面一小段（發球準備或重發）已併入這一分")
         # 最後一拍
         near_end = [h for h in hits or [] if r.end - s.last_hit_back <= h <= r.end + s.last_hit_fwd]
         if near_end:

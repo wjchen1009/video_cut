@@ -6,7 +6,8 @@
 
 驗收標準：
   1. 不漏分、不多分
-  2. 起訖點：多數（超過一半）在 ±0.5 秒內，全部不超過 ±1 秒
+  2. 開始點「寧早勿晚」（使用者 2026-12 決定）：最多晚 0.5 秒（不剪掉拋球）、最多早 3 秒
+     結束點：多數（超過一半）在 ±0.5 秒內，全部不超過 ±1 秒
   3. 誤差超過 0.5 秒的分必須標為 🟡 或 🔴
   4. （有給輸出影片時）解析度、影格率、色彩範圍與原影片一致
 """
@@ -17,7 +18,8 @@ from dataclasses import dataclass, field
 from rally_editor.project import Project, ProjectPoint
 
 LEAD, TAIL = 1.0, 1.0
-GOOD, MAX = 0.5, 1.0
+GOOD, MAX = 0.5, 1.0            # 結束點
+START_LATE, START_EARLY = 0.5, 3.0  # 開始點：最多晚、最多早
 
 
 @dataclass
@@ -31,9 +33,18 @@ class Match:
     last_hit_error: float | None = None
 
     @property
-    def max_error(self) -> float:
-        errs = [abs(e) for e in (self.start_error, self.end_error) if e is not None]
-        return max(errs) if errs else 0.0
+    def start_ok(self) -> bool:
+        return self.start_error is None or -START_EARLY <= self.start_error <= START_LATE
+
+    @property
+    def end_ok(self) -> bool:
+        return self.end_error is None or abs(self.end_error) <= MAX
+
+    @property
+    def flagged_needed(self) -> bool:
+        """誤差大到應該被標 🟡／🔴：開始晚超過 0.5 或早超過 1 秒，或結束誤差超過 0.5 秒。"""
+        late_or_early = self.start_error is not None and (self.start_error > START_LATE or self.start_error < -1.0)
+        return late_or_early or (self.end_error is not None and abs(self.end_error) > GOOD)
 
 
 @dataclass
@@ -97,17 +108,22 @@ def evaluate(project: Project, reference: dict, output_info=None, source_info=No
                           "多出 " + "、".join(f"{m.point.clip_start:.1f}–{m.point.clip_end:.1f} 秒" for m in extra)
                           if extra else "沒有多切"))
 
-    errors = [abs(e) for m in matches if m.point and m.ref for e in (m.start_error, m.end_error) if e is not None]
-    good = sum(e <= GOOD for e in errors)
-    worst = max(errors) if errors else 0.0
-    report.checks.append(("多數起訖點在 ±0.5 秒內", bool(errors) and good * 2 > len(errors),
-                          f"{good}/{len(errors)} 個在 ±0.5 秒內"))
-    report.checks.append(("起訖點都不超過 ±1 秒", worst <= MAX, f"最大誤差 {worst:.2f} 秒"))
+    found = [m for m in matches if m.point and m.ref]
+    starts = [m.start_error for m in found if m.start_error is not None]
+    bad_start = [m.ref_index for m in found if not m.start_ok]
+    report.checks.append(("開始點不晚於 0.5 秒、不早於 3 秒", not bad_start,
+                          (f"第 {'、'.join(map(str, bad_start))} 分超出；" if bad_start else "")
+                          + (f"最晚 {max(starts):+.2f}、最早 {min(starts):+.2f} 秒" if starts else "")))
+    ends = [abs(m.end_error) for m in found if m.end_error is not None]
+    good = sum(e <= GOOD for e in ends)
+    report.checks.append(("多數結束點在 ±0.5 秒內", bool(ends) and good * 2 > len(ends),
+                          f"{good}/{len(ends)} 個在 ±0.5 秒內"))
+    report.checks.append(("結束點都不超過 ±1 秒", all(m.end_ok for m in found),
+                          f"最大誤差 {max(ends):.2f} 秒" if ends else ""))
 
-    unflagged = [m.ref_index for m in matches if m.point and m.ref and m.max_error > GOOD
-                 and m.point.confidence not in ("🟡", "🔴")]
+    unflagged = [m.ref_index for m in found if m.flagged_needed and m.point.confidence not in ("🟡", "🔴")]
     report.checks.append(("誤差大的分有標 🟡／🔴", not unflagged,
-                          f"第 {'、'.join(map(str, unflagged))} 分誤差超過 0.5 秒卻是 🟢" if unflagged else "都有標出"))
+                          f"第 {'、'.join(map(str, unflagged))} 分誤差大卻是 🟢" if unflagged else "都有標出"))
 
     if output_info is not None and source_info is not None:
         same_size = output_info.display_size == source_info.display_size
@@ -135,7 +151,7 @@ def format_report(report: Report) -> str:
         if m.point is None:
             lines.append(f"{m.ref_index:3d}  {ref_text}        （漏掉）")
             continue
-        flag = " ⚠" if m.max_error > MAX else (" △" if m.max_error > GOOD else "")
+        flag = " ⚠" if not (m.start_ok and m.end_ok) else (" △" if m.flagged_needed else "")
         lines.append(f"{m.ref_index:3d}  {ref_text}        {m.point.clip_start:7.2f}–{m.point.clip_end:7.2f}   "
                      f"{f(m.start_error)}  {f(m.end_error)}  {f(m.toss_error)}  {f(m.last_hit_error)}  "
                      f"{m.point.confidence}{flag}")

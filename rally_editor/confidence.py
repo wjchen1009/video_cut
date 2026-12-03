@@ -11,6 +11,7 @@
   - 發球時間：聲音和姿勢相差太多
   - 影片開頭就在對打（沒拍到發球）／影片結束時還在對打
   - 和前一分的剪輯範圍重疊
+  - 前面一小段（發球準備或重發）已併入這一分
 🟢 有把握：以上都沒有。
 
 目前還不判斷裁判／計分板（情況 A），所以 🟢 代表「姿勢和聲音一致」。
@@ -67,6 +68,7 @@ def assess(points: list[RefinedPoint], hits: list[float] | None,
             yellow.append("找不到發球聲，拋球時間只靠姿勢")
         if p.toss_audio is not None and abs(p.toss_audio - p.toss_pose) > s.disagree:
             yellow.append(f"發球時間：聲音和姿勢差 {abs(p.toss_audio - p.toss_pose):.1f} 秒")
+        yellow.extend(n for n in p.notes if n.startswith("前面一小段"))
         if r.starts_at_video_start:
             yellow.append("影片開頭就在對打，沒拍到發球")
         if r.ends_at_video_end:
