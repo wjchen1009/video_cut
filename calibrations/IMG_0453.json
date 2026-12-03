@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "frame_size": [
+    1920,
+    1080
+  ],
+  "table_corners": {
+    "top_left": [
+      657.0,
+      534.0
+    ],
+    "top_right": [
+      941.0,
+      488.0
+    ],
+    "bottom_right": [
+      1152.0,
+      662.0
+    ],
+    "bottom_left": [
+      922.0,
+      764.0
+    ]
+  },
+  "umpire_box": [
+    300.0,
+    500.0,
+    180.0,
+    260.0
+  ],
+  "scoreboard_box": [
+    280.0,
+    580.0,
+    120.0,
+    85.0
+  ],
+  "source_video": "IMG_0453.mov",
+  "reference_time": 5.0,
+  "note": "雙打，看台高處斜角（IMG_0453／IMG_0457 同角度）"
+}

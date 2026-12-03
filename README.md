@@ -25,6 +25,16 @@ python -m rally_editor cut <影片檔> -o <輸出.mp4> -f 區間.txt   # 每行�
 - `<輸出>_時間碼.csv`：可用 Excel 開啟，含原影片與剪輯版時間（時間碼與秒數）、結束判斷（情況 A／B）、得分方、信心、重發球、需檢查、備註。
 - `<輸出>_時間碼.txt`：易讀版，最後列出需要檢查的段落。
 
+### 球桌標定（每個拍攝角度一次）
+```
+python -m rally_editor frame <影片檔> -t 5 -o 參考.png          # 帶座標格線的畫面，用來讀座標
+python -m rally_editor calib <影片檔> -o 場地.json --table "左上 右上 右下 左下" [--umpire x,y,寬,高] [--scoreboard x,y,寬,高]
+python -m rally_editor frame <影片檔> -c 場地.json -o 檢查.png   # 畫出已標定的球桌與框
+```
+- 座標是轉正後畫面的像素（左上角為 0,0）。球桌四個角依畫面位置順時針輸入，例如 `--table "657,534 941,488 1152,662 922,764"`。
+- `calib` 會檢查角的順序與形狀，並在標定檔旁產生 `_預覽.png`，確認綠框貼齊球桌即可。
+- 同角度、不同解析度的影片可共用標定檔，程式會依比例換算。範例：`calibrations/IMG_0453.json`。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -32,5 +42,7 @@ rally_editor/        程式本體
   video_info.py      讀取影片資訊（ffprobe）
   cutter.py          剪接輸出（逐段編碼＋concat）
   timecodes.py       時間碼清單（CSV、文字檔）
+  calibration.py     球桌標定檔（JSON）與參考畫面
+calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```

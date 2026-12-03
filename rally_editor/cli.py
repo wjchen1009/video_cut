@@ -6,7 +6,9 @@ import os
 import sys
 
 from rally_editor import __version__
-from rally_editor.cutter import EncodeSettings, cut_video, parse_segments
+from rally_editor.calibration import (Calibration, extract_frame, load_calibration, parse_box,
+                                     parse_points, render_reference, save_calibration)
+from rally_editor.cutter import EncodeSettings, cut_video, parse_segments, parse_time
 from rally_editor.timecodes import ClipRecord, format_text, write_csv, write_text
 from rally_editor.timecodes import format_time as _format_time
 from rally_editor.video_info import probe
@@ -58,6 +60,28 @@ def cmd_cut(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_frame(args: argparse.Namespace) -> int:
+    cal = load_calibration(args.calibration) if args.calibration else None
+    image = extract_frame(args.video, args.time)
+    render_reference(image, cal, args.grid).save(args.output)
+    print(f"參考畫面：{args.output}（{image.width}×{image.height}，時間 {_format_time(args.time)}）")
+    return 0
+
+
+def cmd_calib(args: argparse.Namespace) -> int:
+    image = extract_frame(args.video, args.time)
+    cal = Calibration(image.width, image.height, parse_points(args.table),
+                      parse_box(args.umpire) if args.umpire else None,
+                      parse_box(args.scoreboard) if args.scoreboard else None,
+                      os.path.basename(args.video), args.time, args.note or "")
+    save_calibration(cal, args.output)
+    preview = os.path.splitext(args.output)[0] + "_預覽.png"
+    render_reference(image, cal, args.grid).save(preview)
+    print(f"標定檔：{args.output}")
+    print(f"預覽圖：{preview}（請確認綠色框是否貼齊球桌）")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rally_editor", description="桌球對打自動剪輯（指令版）")
     parser.add_argument("--version", action="version", version=__version__)
@@ -67,6 +91,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.add_argument("videos", nargs="+", help="影片檔路徑")
     p_info.add_argument("--json", action="store_true", help="以 JSON 輸出")
     p_info.set_defaults(func=cmd_info)
+
+    p_frame = sub.add_parser("frame", help="輸出一張帶座標格線的參考畫面（PNG）")
+    p_frame.add_argument("video", help="影片檔")
+    p_frame.add_argument("-o", "--output", required=True, help="輸出圖片（.png）")
+    p_frame.add_argument("-t", "--time", type=parse_time, default=1.0, help="取哪個時間的畫面（預設 1 秒）")
+    p_frame.add_argument("--grid", type=int, default=100, help="格線間距（像素，0 = 不畫）")
+    p_frame.add_argument("-c", "--calibration", help="標定檔；有的話會畫出球桌與框")
+    p_frame.set_defaults(func=cmd_frame)
+
+    p_calib = sub.add_parser("calib", help="建立球桌標定檔（JSON）並輸出預覽圖")
+    p_calib.add_argument("video", help="影片檔")
+    p_calib.add_argument("-o", "--output", required=True, help="標定檔（.json）")
+    p_calib.add_argument("--table", required=True,
+                         help='球桌四個角，依 左上 右上 右下 左下，例如 "612,540 1300,540 1450,760 470,760"')
+    p_calib.add_argument("--umpire", help="選填：裁判位置 x,y,寬,高")
+    p_calib.add_argument("--scoreboard", help="選填：計分板位置 x,y,寬,高")
+    p_calib.add_argument("-t", "--time", type=parse_time, default=1.0, help="預覽用的畫面時間")
+    p_calib.add_argument("--grid", type=int, default=100, help="預覽圖格線間距（0 = 不畫）")
+    p_calib.add_argument("--note", help="備註，例如場地名稱")
+    p_calib.set_defaults(func=cmd_calib)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")
