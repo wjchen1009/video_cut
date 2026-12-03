@@ -84,13 +84,3 @@ def find_rallies(states: list[FrameState], settings: RallySettings | None = None
         result.append(r)
     return result
 
-
-def rough_clips(rallies: list[RallyInterval], duration: float,
-                lead: float = 1.0, tail: float = 1.0) -> list[tuple[float, float]]:
-    """大致的剪輯範圍：開始前 lead 秒、結束後 tail 秒（對應規則的「拋球前 1 秒」與情況 B「最後一拍後 1 秒」）。
-    影片開頭就在對打的從 0 開始。"""
-    clips = []
-    for r in rallies:
-        start = 0.0 if r.starts_at_video_start else max(0.0, r.start - lead)
-        clips.append((start, min(duration, r.end + tail)))
-    return clips

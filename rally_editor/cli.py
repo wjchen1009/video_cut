@@ -181,32 +181,40 @@ def cmd_states(args: argparse.Namespace) -> int:
 def cmd_rallies(args: argparse.Namespace) -> int:
     from rally_editor.cutter import Segment
     from rally_editor.pose import PoseSettings, analyze_poses
-    from rally_editor.rallies import RallySettings, find_rallies, rough_clips
+    from rally_editor.rallies import RallySettings, find_rallies
+    from rally_editor.refine import refine_points
     from rally_editor.states import classify
 
     cal, player_filter = _player_filter(args)
     frames = analyze_poses(args.video, args.start, args.end, PoseSettings(sample_fps=args.fps),
                            args.cache_dir, _progress_printer(), player_filter)
     print()
-    duration = probe(args.video, check_silence=False).duration
+    info = probe(args.video)
+    duration = info.duration
     rallies = find_rallies(classify(frames, cal), RallySettings(gap_fill=args.gap_fill, min_length=args.min_length),
                            duration)
-    clips = rough_clips(rallies, duration)
-    print(f"找到 {len(rallies)} 分（大致範圍，起訖點尚未精修）")
-    for i, (r, (a, b)) in enumerate(zip(rallies, clips), 1):
-        note = "，".join(r.review_reasons())
-        print(f"  {i:3d}. 活動 {_format_time(r.start)} - {_format_time(r.end)}"
-              f" ｜ 剪輯 {_format_time(a)} - {_format_time(b)}{'　⚠ ' + note if note else ''}")
-    if args.cut and clips:
+    hits = None
+    if info.has_audio and not args.no_audio:
+        from rally_editor.audio import detect_hits
+        hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
+    points = refine_points(rallies, hits, duration)
+    print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無，只靠姿勢'}；結束判斷一律用情況 B）")
+    for i, p in enumerate(points, 1):
+        note = "；".join(p.notes)
+        print(f"  {i:3d}. 拋球 {_format_time(p.toss)}（{p.toss_source}） 最後一拍 {_format_time(p.last_hit)}（{p.last_hit_source}）"
+              f" ｜ 剪輯 {_format_time(p.clip_start)} - {_format_time(p.clip_end)}{'　⚠ ' + note if note else ''}")
+    if args.cut and points:
         settings = EncodeSettings(crf=args.crf, preset=args.preset)
-        cut = cut_video(args.video, [Segment(a, b) for a, b in clips], args.cut, settings)
-        # 區間可能因重疊被合併，依原影片時間對回各分
+        cut = cut_video(args.video, [Segment(p.clip_start, p.clip_end) for p in points], args.cut, settings)
+        # 剪輯範圍重疊時會被合併成一段，依原影片時間對回各分
         records = []
         for c in cut:
-            inside = [r for r in rallies if c.source.start - 1e-6 <= r.start and r.end <= c.source.end + 1e-6]
-            reasons = [x for r in inside for x in r.review_reasons()]
-            records.append(ClipRecord(c, end_case="B", review=bool(reasons),
-                                      note="；".join(["大致範圍，尚未精修"] + reasons)))
+            inside = [p for p in points if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]
+            notes = [n for p in inside for n in p.notes]
+            if len(inside) > 1:
+                notes.insert(0, f"{len(inside)} 分的剪輯範圍重疊，合併成一段")
+            records.append(ClipRecord(c, end_case="B", review=any(p.needs_review for p in inside),
+                                      note="；".join(notes)))
         base = os.path.splitext(args.cut)[0]
         write_csv(records, base + "_時間碼.csv")
         write_text(records, base + "_時間碼.txt", os.path.basename(args.video), os.path.basename(args.cut))
@@ -282,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_states.add_argument("-o", "--output", help="輸出逐格狀態 CSV（含膝蓋、前傾角度）")
     p_states.set_defaults(func=cmd_states)
 
-    p_r = sub.add_parser("rallies", help="切出每一分的大致範圍；加 --cut 直接輸出剪輯版")
+    p_r = sub.add_parser("rallies", help="自動找出每一分並精修起訖點；加 --cut 直接輸出剪輯版")
     p_r.add_argument("video", help="影片檔")
     p_r.add_argument("-c", "--calibration", required=True, help="標定檔")
     p_r.add_argument("-s", "--start", type=parse_time, default=0.0, help="從哪裡開始")
@@ -293,6 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_r.add_argument("--cache-dir", help="快取資料夾")
     p_r.add_argument("--gap-fill", type=float, default=1.0, help="短於此秒數的空檔補起來（預設 1）")
     p_r.add_argument("--min-length", type=float, default=1.0, help="短於此秒數的片段去掉（預設 1）")
+    p_r.add_argument("--no-audio", action="store_true", help="不用聲音（只靠姿勢）")
     p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單")
     p_r.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
     p_r.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
