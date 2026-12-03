@@ -13,7 +13,8 @@
    - 在這份清單把任務打勾，並在「工作紀錄」簡短記下做了什麼、測試結果、注意事項。
    - commit 並推到 `master`。
    - 用繁體中文向使用者回報：做完了什麼、結果如何、下一個任務是什麼。內容簡短。
-4. **版本與 tag**：完成任務 N 後，把 `rally_editor/__init__.py` 的 `__version__` 改成 `0.N.0`，在 `CHANGELOG.md` 加一筆，commit 推上去後打 tag `v0.N.0` 並推送（`git tag -a v0.N.0 -m "..." && git push origin v0.N.0`）。修正錯誤用 `0.N.1`、`0.N.2`…。
+4. **版本與 tag**：完成任務 N 後，把 `rally_editor/__init__.py` 的 `__version__` 改成 `0.N.0`，在 `CHANGELOG.md` 加一筆，commit 推到 `master`。這個環境**不能推 tag**（403），所以改成在回報裡附上 GitHub「新增 Release」的預填連結，讓使用者自己按 Publish：
+   `https://github.com/wjchen1009/video_cut/releases/new?tag=v0.N.0&target=<完整 commit SHA>&title=<標題>&body=<說明>`（參數用 URL 編碼，例如 Python `urllib.parse.urlencode`；說明內容同 CHANGELOG）。修正錯誤用 `0.N.1`、`0.N.2`…。
 5. **額度不夠或做不完時**：把做到一半的內容和進度記在「工作紀錄」，commit 並推上去，下次接著做。
 6. 需要使用者決定的事情，用繁體中文簡短提問。
 
