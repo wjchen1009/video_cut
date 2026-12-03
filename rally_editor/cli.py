@@ -6,6 +6,7 @@ import os
 import sys
 
 from rally_editor import __version__
+from rally_editor.audio import HitSettings, detect_hits, write_hits_csv
 from rally_editor.calibration import (Calibration, extract_frame, load_calibration, parse_box,
                                      parse_points, render_reference, save_calibration)
 from rally_editor.cutter import EncodeSettings, cut_video, parse_segments, parse_time
@@ -82,6 +83,19 @@ def cmd_calib(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hits(args: argparse.Namespace) -> int:
+    settings = HitSettings(highpass_hz=args.highpass, threshold_db=args.threshold)
+    hits = detect_hits(args.video, args.start, args.end, settings)
+    print(f"找到 {len(hits)} 個候選擊球聲")
+    if args.output:
+        write_hits_csv(hits, args.output)
+        print(f"清單：{args.output}")
+    else:
+        for h in hits:
+            print(f"  {_format_time(h.time)}  {h.level_db:6.1f} dB  +{h.prominence:.1f} dB")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rally_editor", description="桌球對打自動剪輯（指令版）")
     parser.add_argument("--version", action="version", version=__version__)
@@ -111,6 +125,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_calib.add_argument("--grid", type=int, default=100, help="預覽圖格線間距（0 = 不畫）")
     p_calib.add_argument("--note", help="備註，例如場地名稱")
     p_calib.set_defaults(func=cmd_calib)
+
+    p_hits = sub.add_parser("hits", help="偵測擊球聲，輸出時間點清單")
+    p_hits.add_argument("video", help="影片檔")
+    p_hits.add_argument("-s", "--start", type=parse_time, default=0.0, help="從哪裡開始分析")
+    p_hits.add_argument("-e", "--end", type=parse_time, help="分析到哪裡（預設到結尾）")
+    p_hits.add_argument("-o", "--output", help="輸出 CSV；沒指定則印在畫面上")
+    p_hits.add_argument("--highpass", type=float, default=1500.0, help="高通濾波頻率（Hz，預設 1500）")
+    p_hits.add_argument("--threshold", type=float, default=8.0, help="比背景大聲多少 dB（預設 8）")
+    p_hits.set_defaults(func=cmd_hits)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")

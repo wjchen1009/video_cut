@@ -35,6 +35,13 @@ python -m rally_editor frame <影片檔> -c 場地.json -o 檢查.png   # 畫出
 - `calib` 會檢查角的順序與形狀，並在標定檔旁產生 `_預覽.png`，確認綠框貼齊球桌即可。
 - 同角度、不同解析度的影片可共用標定檔，程式會依比例換算。範例：`calibrations/IMG_0453.json`。
 
+### 擊球聲偵測
+```
+python -m rally_editor hits <影片檔> [-s 開始] [-e 結束] [-o 擊球聲.csv] [--threshold 8] [--highpass 1500]
+```
+高通濾波後找出比背景突然大聲的短促聲音，輸出候選時間點（含音量、高出背景多少 dB）。
+只看聲音分不出是不是主球桌，隔壁桌的聲音也會被找到，之後會配合選手狀態過濾。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -43,6 +50,7 @@ rally_editor/        程式本體
   cutter.py          剪接輸出（逐段編碼＋concat）
   timecodes.py       時間碼清單（CSV、文字檔）
   calibration.py     球桌標定檔（JSON）與參考畫面
+  audio.py           擊球聲偵測
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```
