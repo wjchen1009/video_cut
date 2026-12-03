@@ -18,6 +18,8 @@ class RallySettings:
     gap_fill: float = 1.0      # 短於此秒數的空檔補起來
     min_length: float = 1.0    # 短於此秒數的片段去掉
     unknown_review: float = 0.3  # 區間內「找不到選手」比例超過此值 → 需要檢查
+    unknown_fill: float = 2.0    # 活動片段之間只有「找不到選手」（不是空檔）時，最長補多久
+    video_start_grace: float = 2.5  # 影片開頭幾秒內就開始的分，視為「影片開頭就在對打」（從 0 秒剪）
 
 
 @dataclass
@@ -46,8 +48,9 @@ class RallyInterval:
 
 
 def find_rallies(states: list[FrameState], settings: RallySettings | None = None,
-                 duration: float | None = None) -> list[RallyInterval]:
-    """duration：影片長度，用來判斷是否到影片結尾（只分析一部分時不要誤判成影片開頭／結尾）。"""
+                 duration: float | None = None, confirm_times: list[float] | None = None) -> list[RallyInterval]:
+    """duration：影片長度，用來判斷是否到影片結尾（只分析一部分時不要誤判成影片開頭／結尾）。
+    confirm_times：裁判／計分板事件時間；太短的片段若 3 秒內接著有事件，仍然保留（事件證明這一分有打）。"""
     s = settings or RallySettings()
     if not states:
         return []
@@ -61,15 +64,20 @@ def find_rallies(states: list[FrameState], settings: RallySettings | None = None
     for i, a in enumerate(active):
         if not a:
             continue
-        if segments and (states[i].time - states[segments[-1][1]].time) <= s.gap_fill + 1e-6:
-            segments[-1][1] = i
-        else:
-            segments.append([i, i])
+        if segments:
+            prev = segments[-1][1]
+            gap = states[i].time - states[prev].time
+            only_unknown = all(st.state == UNKNOWN for st in states[prev + 1:i])
+            if gap <= s.gap_fill + 1e-6 or (only_unknown and gap <= s.unknown_fill + 1e-6):
+                segments[-1][1] = i
+                continue
+        segments.append([i, i])
 
     result = []
     for a, b in segments:
         length = states[b].time - states[a].time + step
-        if length < s.min_length:
+        confirmed = any(states[b].time <= t <= states[b].time + 3.0 for t in confirm_times or [])
+        if length < s.min_length and not (confirmed and length >= 2 * step):
             continue
         window = states[a:b + 1]
         n = len(window)
@@ -78,7 +86,7 @@ def find_rallies(states: list[FrameState], settings: RallySettings | None = None
             start=states[a].time, end=states[b].time,
             rally_ratio=sum(st.state == RALLY for st in window) / n,
             unknown_ratio=unknown if unknown > s.unknown_review else 0.0,
-            starts_at_video_start=a == 0 and at_video_start,
+            starts_at_video_start=at_video_start and states[a].time - states[0].time <= s.video_start_grace,
             ends_at_video_end=b == len(states) - 1 and at_video_end)
         r.needs_review = bool(r.review_reasons())
         result.append(r)

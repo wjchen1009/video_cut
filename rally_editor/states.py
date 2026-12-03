@@ -39,6 +39,8 @@ class StateSettings:
     motion_window: float = 0.6   # 動作量平滑的時間窗（秒）
     smooth_frames: int = 3       # 狀態中位數平滑的格數（奇數）
     min_visibility: float = 0.5
+    zone_motion_min: float = 3.0 # （有選手區域時）一端準備姿勢、另一端找不到人：兩區域動作量都超過此值（%）也算對打
+    zone_continue: float = 3.0   # （有選手區域時）對打後兩區域仍持續有動作，最多再延續幾秒
 
 
 @dataclass
@@ -92,8 +94,11 @@ def _features(lm: np.ndarray, s: StateSettings) -> tuple[float | None, float | N
     return knee, lean, pickup
 
 
-def classify(frames: list[FramePoses], cal: Calibration, settings: StateSettings | None = None) -> list[FrameState]:
-    """依選手姿勢判斷每格狀態。frames 應是已經過選手篩選的姿勢結果。"""
+def classify(frames: list[FramePoses], cal: Calibration, settings: StateSettings | None = None,
+             zone_motion: list | None = None) -> list[FrameState]:
+    """依選手姿勢判斷每格狀態。frames 應是已經過選手篩選的姿勢結果。
+    zone_motion（motion.zone_motion 的結果，有選手區域時才有）：補救找人模型漏掉選手的情況。"""
+    from rally_editor.motion import motion_at
     from rally_editor.tracking import transform_calibration
     s = settings or StateSettings()
     results: list[FrameState] = []
@@ -148,8 +153,22 @@ def classify(frames: list[FramePoses], cal: Calibration, settings: StateSettings
             r.raw_state = UNKNOWN
         elif {p.end for p in r.players if p.ready} == {0, 1}:
             r.raw_state = RALLY if r.motion >= s.motion_rally else SERVE
+        elif zone_motion and _one_end_missing(r) and _both_zones_moving(zone_motion, r.time, s):
+            r.raw_state = RALLY   # 一端在準備姿勢、另一端找不到人但區域裡有動作（被擋住）
         else:
             r.raw_state = IDLE
+
+    # 有選手區域時：對打之後兩個區域都還在動 → 延續對打（姿勢判斷常提早結束，例如選手站直回球）
+    if zone_motion:
+        last_rally = None
+        for r in results:
+            if r.raw_state == RALLY:
+                last_rally = r.time
+            elif (last_rally is not None and r.time - last_rally <= s.zone_continue and r.players
+                  and _both_zones_moving(zone_motion, r.time, s)):
+                r.raw_state = RALLY
+            else:
+                last_rally = None
 
     # 狀態平滑（多數決）
     k = max(1, s.smooth_frames) // 2
@@ -157,6 +176,18 @@ def classify(frames: list[FramePoses], cal: Calibration, settings: StateSettings
         window = [x.raw_state for x in results[max(0, i - k):i + k + 1]]
         r.state = max(set(window), key=lambda v: (window.count(v), v == r.raw_state))
     return results
+
+
+def _one_end_missing(r: FrameState) -> bool:
+    ready = {p.end for p in r.players if p.ready}
+    present = {p.end for p in r.players}
+    return len(ready) == 1 and len(present) == 1
+
+
+def _both_zones_moving(zone_motion, t: float, s: StateSettings) -> bool:
+    from rally_editor.motion import motion_at
+    m = motion_at(zone_motion, t)
+    return m is not None and min(m) >= s.zone_motion_min
 
 
 def timeline(states: list[FrameState], per_line: float = 10.0) -> str:

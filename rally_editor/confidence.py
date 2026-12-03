@@ -60,15 +60,15 @@ def assess(points: list[RefinedPoint], hits: list[float] | None,
             n = sum(1 for h in hits if start <= h <= p.last_hit + 1e-6)
             if n < s.min_hits:
                 red.append(f"擊球聲只有 {n} 個，可能是重發或誤判")
-        else:
+        elif p.end_case != "A":
             yellow.append("沒有聲音，起訖點只靠姿勢")
-        if hits is not None and p.last_hit_source != "聲音":
+        if hits is not None and p.last_hit_source not in ("聲音",):
             yellow.append("最後一拍找不到擊球聲，只靠姿勢")
         if hits is not None and p.toss_audio is None:
             yellow.append("找不到發球聲，拋球時間只靠姿勢")
         if p.toss_audio is not None and abs(p.toss_audio - p.toss_pose) > s.disagree:
             yellow.append(f"發球時間：聲音和姿勢差 {abs(p.toss_audio - p.toss_pose):.1f} 秒")
-        yellow.extend(n for n in p.notes if n.startswith("前面一小段"))
+        yellow.extend(n for n in p.notes if n.startswith("前面一小段") or n.startswith("結尾有零星聲音"))
         if r.starts_at_video_start:
             yellow.append("影片開頭就在對打，沒拍到發球")
         if r.ends_at_video_end:

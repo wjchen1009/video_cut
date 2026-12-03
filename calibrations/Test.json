@@ -22,8 +22,18 @@
       600.0
     ]
   },
-  "umpire_box": null,
-  "scoreboard_box": null,
+  "umpire_box": [
+    1890.0,
+    370.0,
+    200.0,
+    180.0
+  ],
+  "scoreboard_box": [
+    2060.0,
+    440.0,
+    95.0,
+    80.0
+  ],
   "source_video": "Test.mp4",
   "reference_time": 3.0,
   "note": "單打，側面低角度（螢幕錄影）；左上角被擋住，由另外三角用平行四邊形推算；鏡頭很低，用選手區域判斷端別",

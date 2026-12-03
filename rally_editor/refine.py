@@ -8,8 +8,10 @@
   - 兩者取較早的：寧可多留一點發球前的畫面，也不要把發球剪掉。相差超過 1 秒時記在備註。
 剪輯範圍：拋球前 1 秒 → 最後一拍後 1 秒（情況 B）。
 
-情況 A（裁判舉手／翻計分板）目前不判斷：在測試影片上，裁判框和計分板框內的畫面變化
-主要來自鏡頭晃動和選手走過，看不出裁判舉手，誤判太多。所以每一分都用情況 B。
+情況 A（裁判舉手／翻計分板）：只在鏡頭固定、且標定了裁判／計分板框時使用（events.py）。
+  最後一拍附近（前 2 秒～後 3.5 秒，且在下一分開始前）最早的事件，以及它之後 1.5 秒內的事件
+  算同一次反應（裁判舉手、翻牌）；取其中較晚的開始時間，剪輯結束 = 該時間 + 1.5 秒。沒有聲音時，最後一拍改估為「最早的事件 − 0.5 秒」。
+  手持鏡頭（IMG_0453 實測）框內畫面一直在變，誤判太多，維持情況 B。
 """
 
 from dataclasses import dataclass, field
@@ -21,8 +23,15 @@ from rally_editor.rallies import RallyInterval
 class RefineSettings:
     lead: float = 1.0            # 拋球前幾秒開始（規則）
     tail_case_b: float = 1.0     # 情況 B：最後一拍後幾秒結束（規則）
+    tail_case_a: float = 1.5     # 情況 A：裁判舉手／翻牌後幾秒結束（規則）
+    event_before: float = 2.0    # 事件可以比估計的最後一拍早多少秒（沒有聲音時最後一拍估計常偏晚）
+    event_cluster: float = 1.5   # 第一個事件之後幾秒內的事件算同一次反應
+    event_after: float = 3.5     # 事件最晚在最後一拍後幾秒
+    event_to_last_hit: float = 0.5  # 沒有聲音時：最後一拍 ≈ 最早事件 − 此秒數
     last_hit_back: float = 1.0   # 最後一拍：姿勢結束時間往前找幾秒
     last_hit_fwd: float = 0.1    # 最後一拍：姿勢結束時間往後容許幾秒
+    trailing_gap: float = 0.7    # 最後幾聲和前一聲間隔超過此秒數 → 視為打完後的零星聲音（球落地、撿球）
+    trailing_max: float = 2.0    # 最多往前修掉幾秒
     serve_window: float = 1.5    # 發球：姿勢開始時間前後幾秒內找
     serve_silence: float = 0.8   # 發球聲前面要安靜多久
     toss_before_serve: float = 0.5  # 拋球大約在發球擊球前幾秒
@@ -86,12 +95,14 @@ def merge_preludes(rallies: list[RallyInterval], hits: list[float] | None,
 
 
 def refine_points(rallies: list[RallyInterval], hits: list[float] | None, duration: float,
-                  settings: RefineSettings | None = None) -> list[RefinedPoint]:
-    """hits：擊球聲時間（秒，已排序）；影片沒有聲音時傳 None。"""
+                  settings: RefineSettings | None = None, events=None) -> list[RefinedPoint]:
+    """hits：擊球聲時間（秒，已排序）；影片沒有聲音時傳 None。
+    events：裁判／計分板事件（events.Event）；None 或空 = 一律情況 B。"""
     s = settings or RefineSettings()
     rallies, merged = merge_preludes(rallies, hits, s)
     points = []
     for idx, r in enumerate(rallies):
+        next_start = rallies[idx + 1].start if idx + 1 < len(rallies) else float("inf")
         notes = []
         if idx in merged:
             notes.append("前面一小段（發球準備或重發）已併入這一分")
@@ -99,6 +110,13 @@ def refine_points(rallies: list[RallyInterval], hits: list[float] | None, durati
         near_end = [h for h in hits or [] if r.end - s.last_hit_back <= h <= r.end + s.last_hit_fwd]
         if near_end:
             last_hit, last_src = near_end[-1], "聲音"
+            in_rally = [h for h in hits if r.start <= h < last_hit]
+            trimmed = False
+            while in_rally and last_hit - in_rally[-1] > s.trailing_gap and near_end[-1] - in_rally[-1] <= s.trailing_max:
+                last_hit = in_rally.pop()
+                trimmed = True
+            if trimmed:
+                notes.append(f"結尾有零星聲音，最後一拍取 {last_hit:.1f} 秒（對打節奏結束處）")
         else:
             last_hit, last_src = r.end, "姿勢"
         # 拋球
@@ -118,8 +136,27 @@ def refine_points(rallies: list[RallyInterval], hits: list[float] | None, durati
             notes.append("沒有聲音，起訖點只靠姿勢")
         notes.extend(r.review_reasons())
 
+        # 情況 A：最後一拍附近的裁判／計分板事件
+        end_case, end_event = "B", None
+        near = [e for e in events or []
+                if last_hit - s.event_before <= e.start <= last_hit + s.event_after and e.start < next_start]
+        if near:
+            first = near[0].start
+            firsts = {}
+            for e in near:
+                if e.start <= first + s.event_cluster:
+                    firsts.setdefault(e.source, e.start)
+            end_event = max(firsts.values())
+            end_case = "A"
+            notes.append("、".join(f"{k} {v:.1f} 秒" for k, v in firsts.items()) + " 有動作（情況 A）")
+            if hits is None:
+                last_hit, last_src = max(toss + 0.5, min(firsts.values()) - s.event_to_last_hit), "裁判／計分板"
+
         clip_start = 0.0 if r.starts_at_video_start else max(0.0, toss - s.lead)
-        clip_end = duration if r.ends_at_video_end else min(duration, last_hit + s.tail_case_b)
+        if end_case == "A":
+            clip_end = min(duration, end_event + s.tail_case_a)
+        else:
+            clip_end = duration if r.ends_at_video_end else min(duration, last_hit + s.tail_case_b)
         points.append(RefinedPoint(r, toss, toss_src, toss_pose, toss_audio, last_hit, last_src,
-                                   clip_start, clip_end, "B", notes))
+                                   clip_start, clip_end, end_case, notes))
     return points

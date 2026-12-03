@@ -82,7 +82,7 @@ def build_project(video: str, duration: float, points, grades, calibration: str 
             clip_start=round(p.clip_start, 3), clip_end=round(p.clip_end, 3),
             toss=round(p.toss, 3), last_hit=round(p.last_hit, 3),
             toss_source=p.toss_source, last_hit_source=p.last_hit_source, end_case=p.end_case,
-            confidence=level, reasons=list(reasons),
+            confidence=level, reasons=list(reasons) + [n for n in p.notes if "情況 A" in n],
             rally={"start": r.start, "end": r.end, "rally_ratio": round(r.rally_ratio, 3),
                    "unknown_ratio": round(r.unknown_ratio, 3),
                    "starts_at_video_start": r.starts_at_video_start,

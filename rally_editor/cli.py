@@ -128,6 +128,16 @@ def _player_filter(args: argparse.Namespace):
     return cal, player_filter
 
 
+def _zone_motion(args: argparse.Namespace, cal, info):
+    """標定檔有選手區域時，計算區域動作量（補救找人模型漏掉被擋住的選手）。"""
+    from rally_editor.players import player_zones
+    if player_zones(cal) is None:
+        return None
+    from rally_editor.motion import zone_motion
+    print("計算選手區域動作量…", flush=True)
+    return zone_motion(args.video, cal, info.display_size, args.start, args.end)
+
+
 def _progress_printer():
     last = [-1.0]
 
@@ -174,7 +184,7 @@ def cmd_states(args: argparse.Namespace) -> int:
     frames = analyze_poses(args.video, args.start, args.end, PoseSettings(sample_fps=args.fps),
                            args.cache_dir, _progress_printer(), player_filter)
     print()
-    states = classify(frames, cal)
+    states = classify(frames, cal, zone_motion=_zone_motion(args, cal, probe(args.video, check_silence=False)))
     print("R 對打　S 發球準備　. 空檔　? 找不到選手（每格 {:.1f} 秒）".format(1 / args.fps))
     print(timeline(states))
     if args.output:
@@ -249,18 +259,30 @@ def cmd_rallies(args: argparse.Namespace) -> int:
     print()
     info = probe(args.video)
     duration = info.duration
-    rallies = find_rallies(classify(frames, cal), RallySettings(gap_fill=args.gap_fill, min_length=args.min_length),
-                           duration)
+    zm = _zone_motion(args, cal, info)
+    events = []
+    if (cal.umpire or cal.scoreboard) and not args.no_events:
+        from rally_editor.events import camera_is_static, detect_events
+        if camera_is_static(frames, cal):
+            print("鏡頭固定：偵測裁判／計分板動作…", flush=True)
+            events = detect_events(args.video, cal, info.display_size, args.start, args.end)
+            print("  " + ("、".join(f"{e.source} {e.start:.1f}" for e in events) if events else "沒有偵測到"))
+        else:
+            print("鏡頭會移動：不使用裁判／計分板（一律情況 B）")
+    rallies = find_rallies(classify(frames, cal, zone_motion=zm),
+                           RallySettings(gap_fill=args.gap_fill, min_length=args.min_length), duration,
+                           [e.start for e in events])
     hits = None
     if info.has_audio and not args.no_audio:
         from rally_editor.audio import detect_hits
         hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
-    points = refine_points(rallies, hits, duration)
+    points = refine_points(rallies, hits, duration, events=events)
     grades = assess(points, hits)
-    print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無，只靠姿勢'}；結束判斷一律用情況 B）")
+    print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無'}；"
+          f"情況 A {sum(p.end_case == 'A' for p in points)} 分、情況 B {sum(p.end_case == 'B' for p in points)} 分）")
     for i, (p, (level, reasons)) in enumerate(zip(points, grades), 1):
         print(f"  {i:3d}. {level} 拋球 {_format_time(p.toss)}（{p.toss_source}） 最後一拍 {_format_time(p.last_hit)}（{p.last_hit_source}）"
-              f" ｜ 剪輯 {_format_time(p.clip_start)} - {_format_time(p.clip_end)}")
+              f" ｜ 情況 {p.end_case} ｜ 剪輯 {_format_time(p.clip_start)} - {_format_time(p.clip_end)}")
         for reason in reasons:
             print(f"         - {reason}")
     counts = {lv: sum(1 for g, _ in grades if g == lv) for lv in (GREEN, YELLOW, RED)}
@@ -357,6 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_r.add_argument("--gap-fill", type=float, default=1.0, help="短於此秒數的空檔補起來（預設 1）")
     p_r.add_argument("--min-length", type=float, default=1.0, help="短於此秒數的片段去掉（預設 1）")
     p_r.add_argument("--no-audio", action="store_true", help="不用聲音（只靠姿勢）")
+    p_r.add_argument("--no-events", action="store_true", help="不偵測裁判／計分板（一律情況 B）")
     p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單；同時存專案檔 <名稱>_專案.json")
     p_r.add_argument("--project", help="把分析結果存成專案檔（.json），之後可用 export 輸出")
     p_r.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
