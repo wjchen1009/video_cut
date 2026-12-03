@@ -87,13 +87,20 @@ def _color_args(info: VideoInfo) -> list[str]:
     return args
 
 
-def _encode_segment(info: VideoInfo, seg: Segment, out_path: str, settings: EncodeSettings) -> None:
+def _video_codec_args(info: VideoInfo, settings: EncodeSettings) -> list[str]:
+    """8 位元來源用 H.264；10 位元來源（例如 iPhone HDR／HLG）用 10 位元 H.265，保留 HDR 與色彩深度。"""
+    if "10" in info.pix_fmt:
+        return ["-c:v", "libx265", "-crf", str(settings.crf), "-preset", settings.preset,
+                "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error"]
     pix_fmt = "yuvj420p" if info.is_full_range else "yuv420p"
+    return ["-c:v", "libx264", "-crf", str(settings.crf), "-preset", settings.preset, "-pix_fmt", pix_fmt]
+
+
+def _encode_segment(info: VideoInfo, seg: Segment, out_path: str, settings: EncodeSettings) -> None:
     cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
            "-ss", f"{seg.start:.3f}", "-t", f"{seg.duration:.3f}", "-i", info.path,
            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
-           "-c:v", "libx264", "-crf", str(settings.crf), "-preset", settings.preset,
-           "-pix_fmt", pix_fmt, *_color_args(info),
+           *_video_codec_args(info, settings), *_color_args(info),
            "-c:a", "aac", "-b:a", settings.audio_bitrate,
            "-avoid_negative_ts", "make_zero", out_path]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
