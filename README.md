@@ -16,10 +16,18 @@ python -m rally_editor info <影片檔> [<影片檔> ...] [--json]
 ```
 印出影片長度、解析度、影格率、旋轉角度、色彩範圍、有無聲音（靜音音軌視為無聲音）。
 
+```
+python -m rally_editor cut <影片檔> -o <輸出.mp4> -s "5-12.5,00:20-00:31.2"
+python -m rally_editor cut <影片檔> -o <輸出.mp4> -f 區間.txt   # 每行一段「開始-結束」，# 後為註解
+```
+依時間區間剪出影片：每段分開編碼（H.264，CRF 18，可用 `--crf`、`--preset` 調整）再接起來，硬切，保留解析度、聲音與色彩範圍。
+區間會自動排序、合併重疊。完成後列出每段的原影片時間與剪輯版時間。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
   cli.py             指令入口與子指令
   video_info.py      讀取影片資訊（ffprobe）
+  cutter.py          剪接輸出（逐段編碼＋concat）
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```

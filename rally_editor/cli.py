@@ -5,6 +5,7 @@ import json
 import sys
 
 from rally_editor import __version__
+from rally_editor.cutter import EncodeSettings, cut_video, parse_segments
 from rally_editor.video_info import probe
 
 
@@ -36,6 +37,25 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cut(args: argparse.Namespace) -> int:
+    text = args.segments or ""
+    if args.segments_file:
+        with open(args.segments_file, encoding="utf-8") as f:
+            text += "\n" + f.read()
+    segments = parse_segments(text)
+    settings = EncodeSettings(crf=args.crf, preset=args.preset)
+
+    def progress(i, total, seg):
+        print(f"[{i}/{total}] 編碼 {_format_time(seg.start)} - {_format_time(seg.end)}", flush=True)
+
+    clips = cut_video(args.video, segments, args.output, settings, progress)
+    print(f"完成：{args.output}（{len(clips)} 段，共 {clips[-1].edited_end:.3f} 秒）")
+    for i, c in enumerate(clips, 1):
+        print(f"  {i:3d}. 原片 {_format_time(c.source.start)} - {_format_time(c.source.end)}"
+              f" ｜ 剪輯版 {_format_time(c.edited_start)} - {_format_time(c.edited_end)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rally_editor", description="桌球對打自動剪輯（指令版）")
     parser.add_argument("--version", action="version", version=__version__)
@@ -45,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_info.add_argument("videos", nargs="+", help="影片檔路徑")
     p_info.add_argument("--json", action="store_true", help="以 JSON 輸出")
     p_info.set_defaults(func=cmd_info)
+
+    p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
+    p_cut.add_argument("video", help="原影片檔")
+    p_cut.add_argument("-o", "--output", required=True, help="輸出影片檔（.mp4）")
+    p_cut.add_argument("-s", "--segments", help='時間區間，例如 "5-12.5,00:20-00:31.2"')
+    p_cut.add_argument("-f", "--segments-file", help="時間區間檔，每行一段「開始-結束」")
+    p_cut.add_argument("--crf", type=int, default=18, help="畫質（越小越好，預設 18）")
+    p_cut.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
+    p_cut.set_defaults(func=cmd_cut)
     return parser
 
 

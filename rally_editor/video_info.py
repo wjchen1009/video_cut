@@ -21,6 +21,9 @@ class VideoInfo:
     video_codec: str
     pix_fmt: str
     color_range: str         # "pc" = 全範圍（full range），"tv" = 有限範圍
+    color_space: str
+    color_primaries: str
+    color_transfer: str
     audio_codec: str | None
     audio_sample_rate: int | None
 
@@ -113,6 +116,9 @@ def probe(path: str, check_silence: bool = True) -> VideoInfo:
         video_codec=video.get("codec_name", ""),
         pix_fmt=video.get("pix_fmt", ""),
         color_range=video.get("color_range", "unknown"),
+        color_space=video.get("color_space", "unknown"),
+        color_primaries=video.get("color_primaries", "unknown"),
+        color_transfer=video.get("color_transfer", "unknown"),
         audio_codec=audio.get("codec_name") if audio else None,
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
     )
