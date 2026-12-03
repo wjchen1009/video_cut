@@ -13,8 +13,9 @@
    - 在這份清單把任務打勾，並在「工作紀錄」簡短記下做了什麼、測試結果、注意事項。
    - commit 並推到 `master`。
    - 用繁體中文向使用者回報：做完了什麼、結果如何、下一個任務是什麼。內容簡短。
-4. **額度不夠或做不完時**：把做到一半的內容和進度記在「工作紀錄」，commit 並推上去，下次接著做。
-5. 需要使用者決定的事情，用繁體中文簡短提問。
+4. **版本與 tag**：完成任務 N 後，把 `rally_editor/__init__.py` 的 `__version__` 改成 `0.N.0`，在 `CHANGELOG.md` 加一筆，commit 推上去後打 tag `v0.N.0` 並推送（`git tag -a v0.N.0 -m "..." && git push origin v0.N.0`）。修正錯誤用 `0.N.1`、`0.N.2`…。
+5. **額度不夠或做不完時**：把做到一半的內容和進度記在「工作紀錄」，commit 並推上去，下次接著做。
+6. 需要使用者決定的事情，用繁體中文簡短提問。
 
 ## 測試影片
 放在使用者的 Google Drive「桌球影片剪輯測試」資料夾，已設成知道連結的人都能檢視。下載方式：
@@ -28,6 +29,8 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 | IMG_0453.mov | `1mwbBSTHlvfpotpKkDq7c-y9sZGVuD5Ry` | 雙打，高處斜角，有聲音，約 60 秒 |
 | IMG_0457.mov | `1ILeMwG6XCTjvgMkZFXUD0fvho2Net2Tz` | 雙打，同角度，有聲音，約 60 秒 |
 | Test.mp4 | `13UZ6wBqrPmwzpeQBgPAq7QL3142JEi6R` | 單打，側面，無聲音，60fps，約 42 秒，有旋轉資訊 |
+| IMG_7785.MOV | `1oHLHZgPoi7OCY92pFuCZTEdZhxwHcDUL` | 約 2.4 GB（2026-12-02 新增，內容待使用者說明；長影片測試用） |
+| IMG_7786.MOV | `1Ha-J1WQr35LC8ItGnxR_wjFeZ2z7xHqq` | 約 1.3 GB（2026-12-02 新增，內容待使用者說明；長影片測試用） |
 
 影片不要 commit 進 repo，下載到暫存資料夾使用。參考答案見規格第 11 節。
 
