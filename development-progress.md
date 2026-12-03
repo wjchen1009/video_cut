@@ -46,7 +46,7 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - [x] 3. 時間碼清單輸出：CSV 與易讀文字檔，包含原影片與剪輯版時間。
 - [x] 4. 球桌標定設定檔：定義四個角的設定格式（JSON），能存取；能輸出一張參考畫面方便使用者看座標。
 - [x] 5. 聲音分析：偵測擊球聲，輸出時間點清單。用 IMG_0453 一小段測試。
-- [ ] 6. 姿勢偵測：安裝開源姿勢模型，對少量畫面跑出人物關節點；結果存成快取檔，之後重複使用。
+- [x] 6. 姿勢偵測：安裝開源姿勢模型，對少量畫面跑出人物關節點；結果存成快取檔，之後重複使用。
 - [ ] 7. 選手篩選：依球桌標定，只保留主球桌附近的人。
 - [ ] 8. 選手狀態判斷：對打姿勢、發球準備、空檔。
 - [ ] 9. 切出對打區間：依選手狀態找出每一分的大致範圍。
@@ -99,3 +99,13 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - 門檻原本 10 dB 會漏掉第 5 分的發球聲（49.4 秒），改成 8 dB；寧可多抓，之後用選手狀態過濾。
 - 注意：兩分之間（例如 9～12 秒）和隔壁桌干擾（40～43 秒）也有很多候選聲音，**聲音本身分不出主球桌**，任務 9／10 必須配合選手狀態才採用（規格 4.3）。
 - Test.mp4 是靜音軌，偵測結果 0 個，正常；該影片只能靠畫面判斷。
+
+### 任務 6（完成，v0.6.0）
+- 安裝 mediapipe（測試環境裝到 1.2.3；Python 3.13 可用）。**Linux 容器另外要 `apt-get install -y libegl1 libgles2`**，否則載入失敗；Windows 不需要。
+- 只用 MediaPipe Pose 跑整個廣角畫面時，IMG_0453 只抓到近端 2 人、遠端選手全漏。改成**兩段式**：ObjectDetector（EfficientDet-Lite2，只找 person，信心 ≥ 0.3）找人 → 每個人以框的長邊 ×1.3 裁正方形 → PoseLandmarker（pose_full）。Lite0 會漏掉一位近端選手，所以用 Lite2。
+- 新增 `rally_editor/pose.py`：`PoseSettings`、`PoseDetector`、`analyze_poses(video, start, end, settings, cache_dir)` → `FramePoses(time, people=[Person(box, score, landmarks(33,3) 或 None)])`、`draw_poses()`。指令 `pose`（可加 `--preview` 畫骨架）。
+- 模型自動下載到 `models/`（已加入 .gitignore；環境變數 `RALLY_MODEL_DIR` 可改）。快取預設在 `%LOCALAPPDATA%\rally_editor\cache`（不要放在雲端硬碟資料夾）。
+- 快取：每 60 秒一個 `block_xxxxx.npz`，取樣時間固定在「區塊開頭 + k/fps」，只算缺少的格點並合併；設定改變（fps、模型等）會用不同的快取資料夾。測試：4–6 秒（5.5 秒）→ 5–7 秒只算缺的 5 格（3.0 秒）→ 4–7 秒全讀快取（0.1 秒）；跨 60 秒區塊邊界正常。
+- 重疊的人：裁切畫面裡有兩個人時，骨架可能套到另一人身上。加了檢查：可見關節點至少 70% 要在自己的框（往外擴 15%）內，否則 landmarks = None。
+- 品質（IMG_0453 5 秒，預覽圖目視）：主桌 4 位選手都被找到，3～4 位有骨架；**主桌裁判（坐著、被計分板擋住）姿勢偵測失敗**，任務 8 判斷裁判手勢時可能要另外處理（例如裁判框放大後用 pose_heavy，或改看裁判框內的動作量）。
+- **速度是隱憂**：容器 CPU 上每格約 0.4～0.5 秒（每格約 10 人都跑姿勢）。5 fps 時 40 分鐘影片要 1 小時以上。任務 7 應該在「找人」之後先依球桌位置篩選，只對主桌附近的人跑姿勢，並考慮降低取樣率。

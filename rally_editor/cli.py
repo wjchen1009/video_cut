@@ -5,6 +5,8 @@ import json
 import os
 import sys
 
+import numpy as np
+
 from rally_editor import __version__
 from rally_editor.audio import HitSettings, detect_hits, write_hits_csv
 from rally_editor.calibration import (Calibration, extract_frame, load_calibration, parse_box,
@@ -96,6 +98,34 @@ def cmd_hits(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pose(args: argparse.Namespace) -> int:
+    import time as _time
+    from rally_editor.pose import PoseSettings, analyze_poses, draw_poses
+
+    settings = PoseSettings(sample_fps=args.fps, pose_model=args.model)
+    t0 = _time.time()
+
+    last = [-1.0]
+
+    def progress(t, end):
+        if t - last[0] >= 1.0:  # 每秒更新一次
+            last[0] = t
+            print(f"\r  分析中 {_format_time(min(t, end))} / {_format_time(end)}", end="", flush=True)
+
+    frames = analyze_poses(args.video, args.start, args.end, settings, args.cache_dir, progress)
+    print()
+    people = [len(f.people) for f in frames]
+    posed = [sum(p.landmarks is not None for p in f.people) for f in frames]
+    print(f"完成：{len(frames)} 格，平均每格 {np.mean(people) if frames else 0:.1f} 人"
+          f"（有關節點 {np.mean(posed) if frames else 0:.1f} 人），耗時 {_time.time() - t0:.1f} 秒")
+    if args.preview and frames:
+        target = args.preview_time if args.preview_time is not None else frames[0].time
+        frame = min(frames, key=lambda f: abs(f.time - target))
+        draw_poses(extract_frame(args.video, frame.time), frame.people).save(args.preview)
+        print(f"預覽圖：{args.preview}（時間 {_format_time(frame.time)}，{len(frame.people)} 人）")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rally_editor", description="桌球對打自動剪輯（指令版）")
     parser.add_argument("--version", action="version", version=__version__)
@@ -134,6 +164,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_hits.add_argument("--highpass", type=float, default=1500.0, help="高通濾波頻率（Hz，預設 1500）")
     p_hits.add_argument("--threshold", type=float, default=8.0, help="比背景大聲多少 dB（預設 8）")
     p_hits.set_defaults(func=cmd_hits)
+
+    p_pose = sub.add_parser("pose", help="姿勢偵測：找出人物關節點並存成快取")
+    p_pose.add_argument("video", help="影片檔")
+    p_pose.add_argument("-s", "--start", type=parse_time, default=0.0, help="從哪裡開始")
+    p_pose.add_argument("-e", "--end", type=parse_time, help="到哪裡（預設到結尾）")
+    p_pose.add_argument("--fps", type=float, default=5.0, help="每秒取幾格（預設 5）")
+    p_pose.add_argument("--model", default="pose_full", choices=["pose_lite", "pose_full", "pose_heavy"])
+    p_pose.add_argument("--cache-dir", help="快取資料夾（預設在使用者的本機快取資料夾）")
+    p_pose.add_argument("--preview", help="輸出一張畫出骨架的預覽圖（.png）")
+    p_pose.add_argument("--preview-time", type=parse_time, help="預覽圖的時間（預設第一格）")
+    p_pose.set_defaults(func=cmd_pose)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")

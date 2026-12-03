@@ -42,6 +42,14 @@ python -m rally_editor hits <影片檔> [-s 開始] [-e 結束] [-o 擊球聲.cs
 高通濾波後找出比背景突然大聲的短促聲音，輸出候選時間點（含音量、高出背景多少 dB）。
 只看聲音分不出是不是主球桌，隔壁桌的聲音也會被找到，之後會配合選手狀態過濾。
 
+### 姿勢偵測
+```
+python -m rally_editor pose <影片檔> [-s 開始] [-e 結束] [--fps 5] [--preview 骨架.png --preview-time 5]
+```
+先找出畫面中的人（EfficientDet-Lite2），再對每個人裁切後跑 MediaPipe Pose，得到 33 個關節點。
+模型第一次使用時自動下載到 `models/`（可用環境變數 `RALLY_MODEL_DIR` 改位置）。
+結果以 60 秒為一塊快取在本機（Windows：`%LOCALAPPDATA%\rally_editor\cache`，可用 `--cache-dir` 改），重跑或中斷後接續只算沒算過的部分。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -51,6 +59,7 @@ rally_editor/        程式本體
   timecodes.py       時間碼清單（CSV、文字檔）
   calibration.py     球桌標定檔（JSON）與參考畫面
   audio.py           擊球聲偵測
+  pose.py            姿勢偵測與快取
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```
