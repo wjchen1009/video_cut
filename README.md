@@ -86,6 +86,12 @@ python -m rally_editor export 專案.json -o 剪輯版.mp4 [--video 原影片新
 ```
 只依專案檔剪輯，不重新分析（幾秒鐘就完成）。原影片搬家時用 `--video` 指定新位置。
 
+### 檢查用影片
+```
+python -m rally_editor review 專案.json -o 檢查用.mp4
+```
+720p、檔案小，畫面左上角標出「第幾分、原影片時間、情況 A／B」，底色表示信心（綠／橘／紅），方便快速看過整場、指出哪一分有問題。
+
 ### 評估（和參考答案比對）
 ```
 python -m rally_editor evaluate 專案.json [--output-video 剪輯版.mp4] [--reference reference/影片.json] [--save 報告.txt]
@@ -114,6 +120,8 @@ rally_editor/        程式本體
   evaluate.py        評估（與參考答案比對）
   motion.py          選手區域動作量（補救找不到人的情況）
   events.py          裁判／計分板動作偵測（情況 A）
+  judge.py           實驗：證據加分＋前後文判斷
+  review.py          檢查用影片
 reference/           測試影片的參考答案（JSON）；results/ 是第 1 階段驗收的評估報告
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe

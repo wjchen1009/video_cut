@@ -220,6 +220,16 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    from rally_editor.project import load_project
+    from rally_editor.review import make_review_video
+    project = load_project(args.project)
+    n = make_review_video(project, args.output, args.video,
+                          progress=lambda i, t: print(f"\r  輸出第 {i}/{t} 分", end="", flush=True))
+    print(f"\n檢查用影片：{args.output}（{n} 分；左上角：第幾分、原影片時間、情況 A／B；底色 = 信心）")
+    return 0
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     from rally_editor.evaluate import evaluate, format_report, load_reference
     from rally_editor.project import load_project
@@ -403,6 +413,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
     p_ex.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
     p_ex.set_defaults(func=cmd_export)
+
+    p_rv = sub.add_parser("review", help="從專案檔輸出檢查用影片（720p，標出第幾分、原影片時間、信心）")
+    p_rv.add_argument("project", help="專案檔（.json）")
+    p_rv.add_argument("-o", "--output", required=True, help="輸出影片（.mp4）")
+    p_rv.add_argument("--video", help="原影片的新位置")
+    p_rv.set_defaults(func=cmd_review)
 
     p_ev = sub.add_parser("evaluate", help="把專案檔和參考答案比對，檢查驗收標準")
     p_ev.add_argument("project", help="專案檔（.json）")
