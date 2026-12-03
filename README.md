@@ -71,6 +71,17 @@ python -m rally_editor rallies <影片檔> -c 標定檔 [--max-players 4] [--cut
 4. 每一分標示信心：🟢 有把握、🟡 不太確定、🔴 可能有問題，並列出原因（例如可能是重發、沒有聲音、發球時間不一致）。
 加 `--cut` 直接輸出剪輯版與時間碼清單；🔴 會列在「需要檢查的段落」，🟡 列在「不太確定的段落」。
 
+### 專案檔（分析一次，之後直接輸出）
+`rallies --cut` 會同時存 `<名稱>_專案.json`（或用 `--project 專案.json` 只存不剪）。專案檔是一般文字檔，可以修改：
+- `"keep": false`：不輸出這一分
+- `"clip_start"`／`"clip_end"`：調整剪輯範圍（原影片秒數），改過請把 `"edited"` 設為 `true`
+- `"winner"`、`"is_let"`、`"note"`：會帶到時間碼清單
+
+```
+python -m rally_editor export 專案.json -o 剪輯版.mp4 [--video 原影片新位置]
+```
+只依專案檔剪輯，不重新分析（幾秒鐘就完成）。原影片搬家時用 `--video` 指定新位置。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -87,6 +98,7 @@ rally_editor/        程式本體
   rallies.py         切出對打區間
   refine.py          精修起訖點、套用剪輯規則
   confidence.py      信心分數
+  project.py         專案檔（存檔、讀取、輸出）
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```

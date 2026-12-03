@@ -178,11 +178,39 @@ def cmd_states(args: argparse.Namespace) -> int:
     return 0
 
 
+def _export(project, output: str, args: argparse.Namespace, video: str | None = None) -> None:
+    from rally_editor.project import export_project
+
+    def progress(i, total, seg):
+        print(f"\r  輸出第 {i}/{total} 段", end="", flush=True)
+
+    records = export_project(project, output, EncodeSettings(crf=args.crf, preset=args.preset), video, progress)
+    base = os.path.splitext(output)[0]
+    print(f"\n剪輯版：{output}（{len(records)} 段，{_format_time(records[-1].clip.edited_end)}）")
+    print(f"時間碼清單：{base}_時間碼.csv、{base}_時間碼.txt")
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    from rally_editor.project import load_project
+    project = load_project(args.project)
+    video = args.video or project.video
+    if not os.path.isfile(video):
+        raise FileNotFoundError(f"找不到原影片：{video}（影片搬家了的話，用 --video 指定新位置）")
+    info = probe(video, check_silence=False)
+    if abs(info.duration - project.duration) > 0.5:
+        raise ValueError(f"影片長度（{info.duration:.1f} 秒）和專案記錄的（{project.duration:.1f} 秒）不同，可能不是同一支影片")
+    kept = [p for p in project.points if p.keep]
+    print(f"專案：{args.project}（{len(project.points)} 分，輸出 {len(kept)} 分）")
+    _export(project, args.output, args, video)
+    return 0
+
+
 def cmd_rallies(args: argparse.Namespace) -> int:
     from rally_editor.cutter import Segment
     from rally_editor.pose import PoseSettings, analyze_poses
     from rally_editor.rallies import RallySettings, find_rallies
-    from rally_editor.confidence import GREEN, RED, YELLOW, assess, worst
+    from rally_editor.confidence import GREEN, RED, YELLOW, assess
+    from rally_editor.project import build_project, save_project
     from rally_editor.refine import refine_points
     from rally_editor.states import classify
 
@@ -208,25 +236,15 @@ def cmd_rallies(args: argparse.Namespace) -> int:
             print(f"         - {reason}")
     counts = {lv: sum(1 for g, _ in grades if g == lv) for lv in (GREEN, YELLOW, RED)}
     print(f"信心：🟢 {counts[GREEN]}　🟡 {counts[YELLOW]}　🔴 {counts[RED]}")
+    project = build_project(args.video, duration, points, grades, args.calibration,
+                            {"fps": args.fps, "max_players": args.max_players, "audio": hits is not None,
+                             "gap_fill": args.gap_fill, "min_length": args.min_length})
+    project_path = args.project or (os.path.splitext(args.cut)[0] + "_專案.json" if args.cut else None)
+    if project_path:
+        save_project(project, project_path)
+        print(f"專案檔：{project_path}（可修改後用 export 指令直接輸出）")
     if args.cut and points:
-        settings = EncodeSettings(crf=args.crf, preset=args.preset)
-        cut = cut_video(args.video, [Segment(p.clip_start, p.clip_end) for p in points], args.cut, settings)
-        # 剪輯範圍重疊時會被合併成一段，依原影片時間對回各分
-        records = []
-        for c in cut:
-            idx = [i for i, p in enumerate(points)
-                   if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]
-            notes = [n for i in idx for n in grades[i][1]]
-            if len(idx) > 1:
-                notes.insert(0, f"{len(idx)} 分的剪輯範圍重疊，合併成一段")
-            level = worst([grades[i][0] for i in idx])
-            records.append(ClipRecord(c, end_case="B", confidence=level, review=level == RED,
-                                      note="；".join(dict.fromkeys(notes))))
-        base = os.path.splitext(args.cut)[0]
-        write_csv(records, base + "_時間碼.csv")
-        write_text(records, base + "_時間碼.txt", os.path.basename(args.video), os.path.basename(args.cut))
-        print(f"剪輯版：{args.cut}（{len(cut)} 段）")
-        print(f"時間碼清單：{base}_時間碼.csv、{base}_時間碼.txt")
+        _export(project, args.cut, args)
     return 0
 
 
@@ -309,10 +327,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_r.add_argument("--gap-fill", type=float, default=1.0, help="短於此秒數的空檔補起來（預設 1）")
     p_r.add_argument("--min-length", type=float, default=1.0, help="短於此秒數的片段去掉（預設 1）")
     p_r.add_argument("--no-audio", action="store_true", help="不用聲音（只靠姿勢）")
-    p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單")
+    p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單；同時存專案檔 <名稱>_專案.json")
+    p_r.add_argument("--project", help="把分析結果存成專案檔（.json），之後可用 export 輸出")
     p_r.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
     p_r.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
     p_r.set_defaults(func=cmd_rallies)
+
+    p_ex = sub.add_parser("export", help="讀取專案檔，直接輸出剪輯版（不重新分析）")
+    p_ex.add_argument("project", help="專案檔（.json）")
+    p_ex.add_argument("-o", "--output", required=True, help="輸出影片（.mp4）")
+    p_ex.add_argument("--video", help="原影片的新位置（影片搬家時用）")
+    p_ex.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
+    p_ex.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
+    p_ex.set_defaults(func=cmd_export)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")

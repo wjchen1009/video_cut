@@ -52,7 +52,7 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - [x] 9. 切出對打區間：依選手狀態找出每一分的大致範圍。
 - [x] 10. 精修起訖點：用聲音和姿勢找拋球時間與最後一拍，套用剪輯規則的秒數。
 - [x] 11. 信心分數：每一分標示 🟢🟡🔴 與原因。
-- [ ] 12. 專案檔：分析結果存成 JSON，可重新讀取並直接輸出。
+- [x] 12. 專案檔：分析結果存成 JSON，可重新讀取並直接輸出。
 - [ ] 13. 評估腳本：與規格第 11 節參考答案比對，列出每一分的誤差。
 - [ ] 14. 調整參數：用 3 支測試影片調整，達到規格第 12 節的驗收標準（可能需要多個對話）。
 
@@ -153,3 +153,10 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - 裁判／計分板（情況 A）還沒做，所以 🟢 目前代表「姿勢和聲音一致」（規格是三者一致）。
 - IMG_0453：🟢 1（第 3 分，起點誤差 +0.43）、🟡 4（第 1 分差 1.3 秒、第 2、4 分找不到發球聲、第 5 分差 1.1 秒）；誤差最大的第 1（-2.65）、2（-1.50）分都是 🟡，相符。不用聲音時 5 分都是 🟡。
 - 用假資料驗證 🔴 各條件都會觸發。實際影片還沒有 🔴 的例子（IMG_0453 第 2 分參考答案註記「可能是重發」，但擊球聲有 4 個以上，判為 🟡）。
+
+### 任務 12（完成，v0.12.0）
+- 新增 `rally_editor/project.py`：`ProjectPoint`（clip_start/end、toss、last_hit、來源、end_case、confidence、reasons、winner、is_let、keep、edited、note、rally 原始區間）、`Project`（video 完整路徑、duration、points、calibration、settings、created、program_version、format_version=1）、`build_project()`、`save_project()`（先寫 .tmp 再換名）、`load_project()`（含範圍檢查）、`export_project()`。
+- 指令：`rallies` 新增 `--project`；有 `--cut` 時自動存 `<名稱>_專案.json`。新增 `export <專案.json> -o 輸出.mp4 [--video 新位置]`，檢查影片存在、長度和專案相差 ≤ 0.5 秒。cli 的輸出流程改為 `_export()`（rallies 和 export 共用），舊的剪輯／時間碼組裝搬進 project.py。
+- 合併段（剪輯範圍重疊）的時間碼列：信心取最差、原因合併；edited 的分加註「已手動調整」，🔴 但已手動調整的不列為需檢查。
+- 測試（IMG_0453）：rallies 存專案 → 手動改（第 2 分 keep=false、第 1 分起點改 3.75 + 得分方 + 備註、第 4 分 is_let）→ export 7 秒完成，4 段 23.5 秒，時間碼清單正確反映修改；錯誤情況（clip_end=999、用錯影片、影片搬家）都有中文訊息；`--video` 指定搬家後的影片可正常輸出。
+- 之後的微調介面（第 2 階段）可以直接讀寫這個專案檔。
