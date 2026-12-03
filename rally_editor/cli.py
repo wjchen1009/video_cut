@@ -247,7 +247,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 def cmd_rallies(args: argparse.Namespace) -> int:
     from rally_editor.cutter import Segment
     from rally_editor.pose import PoseSettings, analyze_poses
-    from rally_editor.rallies import RallySettings, find_rallies
+    from rally_editor.rallies import RallySettings, find_rallies, merge_close
     from rally_editor.confidence import GREEN, RED, YELLOW, assess
     from rally_editor.project import build_project, save_project
     from rally_editor.refine import refine_points
@@ -259,6 +259,10 @@ def cmd_rallies(args: argparse.Namespace) -> int:
     print()
     info = probe(args.video)
     duration = info.duration
+    hits = None
+    if info.has_audio and not args.no_audio:
+        from rally_editor.audio import detect_hits
+        hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
     zm = _zone_motion(args, cal, info)
     events = []
     if (cal.umpire or cal.scoreboard) and not args.no_events:
@@ -269,13 +273,15 @@ def cmd_rallies(args: argparse.Namespace) -> int:
             print("  " + ("、".join(f"{e.source} {e.start:.1f}" for e in events) if events else "沒有偵測到"))
         else:
             print("鏡頭會移動：不使用裁判／計分板（一律情況 B）")
-    rallies = find_rallies(classify(frames, cal, zone_motion=zm),
-                           RallySettings(gap_fill=args.gap_fill, min_length=args.min_length), duration,
-                           [e.start for e in events])
-    hits = None
-    if info.has_audio and not args.no_audio:
-        from rally_editor.audio import detect_hits
-        hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
+    if args.judge == "evidence":
+        from rally_editor.judge import judge_rallies
+        rallies = judge_rallies(classify(frames, cal), zone_motion=zm, hits=hits, duration=duration,
+                                event_times=[e.start for e in events])
+    else:
+        rallies = find_rallies(classify(frames, cal, zone_motion=zm),
+                               RallySettings(gap_fill=args.gap_fill, min_length=args.min_length), duration,
+                               [e.start for e in events])
+        rallies = merge_close(rallies, [e.start for e in events], args.min_gap)
     points = refine_points(rallies, hits, duration, events=events)
     grades = assess(points, hits)
     print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無'}；"
@@ -378,6 +384,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_r.add_argument("--cache-dir", help="快取資料夾")
     p_r.add_argument("--gap-fill", type=float, default=1.0, help="短於此秒數的空檔補起來（預設 1）")
     p_r.add_argument("--min-length", type=float, default=1.0, help="短於此秒數的片段去掉（預設 1）")
+    p_r.add_argument("--min-gap", type=float, default=4.0,
+                     help="兩分間隔小於此秒數、中間又沒有裁判／計分板動作 → 視為同一分（預設 4）")
+    p_r.add_argument("--judge", choices=["rules", "evidence"], default="rules",
+                     help="判斷方式：rules（預設，規則）或 evidence（實驗中：證據加分＋前後文）")
     p_r.add_argument("--no-audio", action="store_true", help="不用聲音（只靠姿勢）")
     p_r.add_argument("--no-events", action="store_true", help="不偵測裁判／計分板（一律情況 B）")
     p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單；同時存專案檔 <名稱>_專案.json")

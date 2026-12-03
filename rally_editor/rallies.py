@@ -22,6 +22,28 @@ class RallySettings:
     video_start_grace: float = 2.5  # 影片開頭幾秒內就開始的分，視為「影片開頭就在對打」（從 0 秒剪）
 
 
+def merge_close(rallies: list["RallyInterval"], event_times: list[float] | None = None,
+                min_gap: float = 4.0) -> list["RallyInterval"]:
+    """常識：兩分之間不可能不到幾秒就發下一球（要撿球、走回發球位置）。
+    兩段間隔小於 min_gap 秒、而且中間沒有裁判／計分板動作 → 其實是同一分被切成兩段，合併。
+    中間有翻牌或裁判動作 → 一定是兩分，不合併。"""
+    events = sorted(event_times or [])
+    result: list[RallyInterval] = []
+    for r in rallies:
+        if result:
+            prev = result[-1]
+            had_event = any(prev.end - 0.5 <= e <= r.start for e in events)
+            if r.start - prev.end < min_gap and not had_event:
+                result[-1] = RallyInterval(
+                    prev.start, r.end,
+                    (prev.rally_ratio * prev.length + r.rally_ratio * r.length) / max(1e-6, prev.length + r.length),
+                    max(prev.unknown_ratio, r.unknown_ratio), prev.starts_at_video_start, r.ends_at_video_end)
+                result[-1].needs_review = bool(result[-1].review_reasons())
+                continue
+        result.append(r)
+    return result
+
+
 @dataclass
 class RallyInterval:
     start: float               # 第一個活動格
