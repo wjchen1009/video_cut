@@ -178,6 +178,43 @@ def cmd_states(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rallies(args: argparse.Namespace) -> int:
+    from rally_editor.cutter import Segment
+    from rally_editor.pose import PoseSettings, analyze_poses
+    from rally_editor.rallies import RallySettings, find_rallies, rough_clips
+    from rally_editor.states import classify
+
+    cal, player_filter = _player_filter(args)
+    frames = analyze_poses(args.video, args.start, args.end, PoseSettings(sample_fps=args.fps),
+                           args.cache_dir, _progress_printer(), player_filter)
+    print()
+    duration = probe(args.video, check_silence=False).duration
+    rallies = find_rallies(classify(frames, cal), RallySettings(gap_fill=args.gap_fill, min_length=args.min_length),
+                           duration)
+    clips = rough_clips(rallies, duration)
+    print(f"找到 {len(rallies)} 分（大致範圍，起訖點尚未精修）")
+    for i, (r, (a, b)) in enumerate(zip(rallies, clips), 1):
+        note = "，".join(r.review_reasons())
+        print(f"  {i:3d}. 活動 {_format_time(r.start)} - {_format_time(r.end)}"
+              f" ｜ 剪輯 {_format_time(a)} - {_format_time(b)}{'　⚠ ' + note if note else ''}")
+    if args.cut and clips:
+        settings = EncodeSettings(crf=args.crf, preset=args.preset)
+        cut = cut_video(args.video, [Segment(a, b) for a, b in clips], args.cut, settings)
+        # 區間可能因重疊被合併，依原影片時間對回各分
+        records = []
+        for c in cut:
+            inside = [r for r in rallies if c.source.start - 1e-6 <= r.start and r.end <= c.source.end + 1e-6]
+            reasons = [x for r in inside for x in r.review_reasons()]
+            records.append(ClipRecord(c, end_case="B", review=bool(reasons),
+                                      note="；".join(["大致範圍，尚未精修"] + reasons)))
+        base = os.path.splitext(args.cut)[0]
+        write_csv(records, base + "_時間碼.csv")
+        write_text(records, base + "_時間碼.txt", os.path.basename(args.video), os.path.basename(args.cut))
+        print(f"剪輯版：{args.cut}（{len(cut)} 段）")
+        print(f"時間碼清單：{base}_時間碼.csv、{base}_時間碼.txt")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rally_editor", description="桌球對打自動剪輯（指令版）")
     parser.add_argument("--version", action="version", version=__version__)
@@ -244,6 +281,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_states.add_argument("--cache-dir", help="快取資料夾")
     p_states.add_argument("-o", "--output", help="輸出逐格狀態 CSV（含膝蓋、前傾角度）")
     p_states.set_defaults(func=cmd_states)
+
+    p_r = sub.add_parser("rallies", help="切出每一分的大致範圍；加 --cut 直接輸出剪輯版")
+    p_r.add_argument("video", help="影片檔")
+    p_r.add_argument("-c", "--calibration", required=True, help="標定檔")
+    p_r.add_argument("-s", "--start", type=parse_time, default=0.0, help="從哪裡開始")
+    p_r.add_argument("-e", "--end", type=parse_time, help="到哪裡（預設到結尾）")
+    p_r.add_argument("--fps", type=float, default=5.0, help="每秒取幾格（預設 5）")
+    p_r.add_argument("--max-players", type=int, default=4, help="單打 2、雙打 4（預設 4）")
+    p_r.add_argument("--no-tracking", action="store_true", help="不做鏡頭追蹤")
+    p_r.add_argument("--cache-dir", help="快取資料夾")
+    p_r.add_argument("--gap-fill", type=float, default=1.0, help="短於此秒數的空檔補起來（預設 1）")
+    p_r.add_argument("--min-length", type=float, default=1.0, help="短於此秒數的片段去掉（預設 1）")
+    p_r.add_argument("--cut", help="直接輸出剪輯版影片（.mp4）與時間碼清單")
+    p_r.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
+    p_r.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
+    p_r.set_defaults(func=cmd_rallies)
 
     p_cut = sub.add_parser("cut", help="依時間區間剪出影片（硬切）")
     p_cut.add_argument("video", help="原影片檔")

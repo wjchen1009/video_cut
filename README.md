@@ -61,6 +61,13 @@ python -m rally_editor states <影片檔> -c 標定檔 [-s 開始] [-e 結束] [
 依姿勢（膝蓋彎曲、上身前傾、是否在撿東西、動作量）判斷每一格是 對打（R）／發球準備（S）／空檔（.），印出文字時間軸。
 姿勢結果沿用 `pose` 的快取。
 
+### 切出每一分（自動剪輯，起訖點尚未精修）
+```
+python -m rally_editor rallies <影片檔> -c 標定檔 [--max-players 4] [--cut 剪輯版.mp4]
+```
+把逐格狀態整理成每一分的範圍（1 秒內的空檔補起來、短於 1 秒的片段去掉），列出每一分；
+加 `--cut` 直接輸出剪輯版（每分前後各留 1 秒）與時間碼清單。精確起訖點在下一版修正。
+
 ## 資料夾結構
 ```
 rally_editor/        程式本體
@@ -74,6 +81,7 @@ rally_editor/        程式本體
   players.py         選手篩選（球桌座標換算）
   tracking.py        鏡頭追蹤
   states.py          選手狀態判斷
+  rallies.py         切出對打區間
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
 ```
