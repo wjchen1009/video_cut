@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from rally_editor import __version__
-from rally_editor.gui.media import make_proxy, proxy_path, waveform
+from rally_editor.gui.media import make_proxy, proxy_ok, proxy_path, waveform
 from rally_editor.gui.timeline import COLORS, DetailTimeline, OverviewTimeline, fmt
 from rally_editor.project import ProjectPoint, export_project, load_project, save_project
 
@@ -286,6 +286,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "合併輸出…", self.export, "Ctrl+E")
         m.addSeparator()
+        add(m, "重新製作預覽影片（播放怪怪的時候用）", self.rebuild_proxy)
+        m.addSeparator()
         add(m, "結束", self.close, "Alt+F4")
 
         m = bar.addMenu("編輯(&E)")
@@ -445,9 +447,30 @@ class MainWindow(QMainWindow):
         self.refresh_table()
         proxy = proxy_path(path)
         if os.path.isfile(proxy):
+            ok, why = proxy_ok(proxy, self.project.duration)
+            if not ok:   # 以前中途關掉程式等原因留下的壞檔：刪掉重做
+                self._log(f"預覽影片不完整（{why}），重新製作")
+                try:
+                    os.remove(proxy)
+                except OSError:
+                    pass
+        if os.path.isfile(proxy):
             self._open_editor(path, proxy)
         else:
             self._make_proxy_then_open(path, proxy)
+
+    def rebuild_proxy(self):
+        """選單：重新製作預覽影片（播放怪怪的時候用）。"""
+        if not self.project_path:
+            return
+        path = self.project_path
+        self.player.stop()
+        self.player.setSource(QUrl())
+        try:
+            os.remove(proxy_path(path))
+        except OSError:
+            pass
+        self.load(path)
 
     def _make_proxy_then_open(self, path, proxy):
         """第一次開啟：先做好預覽影片（顯示進度、可取消），做好才進入剪輯畫面。
@@ -616,7 +639,7 @@ class MainWindow(QMainWindow):
             self._log("已關閉聲音輸出")
         else:
             self.player.pause()
-            self.status.setText("播放一直卡住，自動處理無效。請按「說明 → 播放診斷」，全選複製貼給 Claude。")
+            self.status.setText("播放一直卡住。請試「檔案 → 重新製作預覽影片」；還是不行請按「說明 → 播放診斷」複製給 Claude。")
             st["stage"] = 0
             return
         self._pending_resume = (pos, True, self.stop_at)

@@ -13,11 +13,47 @@ def proxy_path(project_path: str) -> str:
     return os.path.splitext(project_path)[0] + "_預覽.mp4"
 
 
+def proxy_ok(proxy: str, duration: float) -> tuple[bool, str]:
+    """檢查預覽影片是否完整：長度要和原影片差不多、要有影像與聲音（有聲音的原影片）。"""
+    cmd = [find_tool("ffprobe"), "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+           "-of", "default=noprint_wrappers=1", proxy]
+    kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=60, **kwargs)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    if r.returncode != 0:
+        return False, r.stderr.strip()[-300:]
+    lines = r.stdout.split()
+    kinds = [x.split("=", 1)[1] for x in lines if x.startswith("codec_type=")]
+    try:
+        d = float(next(x.split("=", 1)[1] for x in lines if x.startswith("duration=")))
+    except (StopIteration, ValueError):
+        return False, "讀不到長度"
+    if "video" not in kinds:
+        return False, "沒有影像"
+    if duration > 0 and abs(d - duration) > max(2.0, duration * 0.01):
+        return False, f"長度 {d:.1f} 秒，原影片 {duration:.1f} 秒"
+    # 檔頭完整但內容被截斷（中途關掉程式）時，長度看起來正常；實際解幾個位置的畫面才知道
+    for t in (d * 0.3, d * 0.7, max(0.0, d - 3)):
+        cmd = [find_tool("ffmpeg"), "-v", "error", "-ss", f"{t:.2f}", "-i", proxy, "-map", "0:v:0",
+               "-frames:v", "1", "-f", "framemd5", "-"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, **kwargs)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, str(e)
+        if not any(line and not line.startswith("#") for line in r.stdout.splitlines()):
+            return False, f"{t:.0f} 秒處讀不到畫面（檔案不完整）"
+    return True, ""
+
+
 def make_proxy(video: str, out: str, height: int = 720, progress=None, duration: float = 0.0,
                cancel=None) -> None:
     """預覽用影片：720p H.264、每 0.5 秒一個關鍵畫面（拖動、跳轉很順）、HDR 轉成一般色彩也能播放。
     只給介面預覽用，最後輸出一律用原影片。progress(0～100) 回報進度（需要 duration）。"""
-    tmp = out + ".part.mp4"
+    tmp = f"{out}.{os.getpid()}.part.mp4"   # 每次不同檔名：舊的殘留程式不會寫到同一個檔
     cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostats", "-y", "-i", video,
            "-map", "0:v:0", "-map", "0:a:0?", "-vf", f"scale=-2:{height},format=yuv420p",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "15", "-keyint_min", "15",
