@@ -282,3 +282,4 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - v0.22.0：使用者反映調錯時間不知道怎麼復原、快速鍵沒有告訴使用者 → 加復原／重做／還原這一分（R，回到匯入時原始值，專案新增 orig_start/orig_end/orig_keep）按鈕，按鈕標快速鍵、常駐提示列、F1 快速鍵清單。
 - v0.22.1：使用者要求工具列做成選單 → 選單列（檔案／編輯／播放／說明），非檔案類快速鍵只在選單顯示（\t 標籤），實際由 QShortcut 處理避免重複綁定。
 - v0.22.2：使用者回報播放鍵好像沒作用（Windows，未能重現）→ 修正跳轉後舊位置觸發自動暫停的競態；結尾按空白鍵重播本段。
+- v0.22.3：使用者回報按播放畫面不動 → 預覽影片製作中直接播 4K HDR 原影片在 Windows 可能沒畫面，且做好後不會自動換上。改為做好立刻換上（等 LoadedMedia 再回到原位置）、進度百分比、收不到畫面時用截圖補、QT_DISABLE_HW_TEXTURES_CONVERSION=1；Windows CI 加播放測試（RALLY_GUI_PLAYTEST，H.264＋10-bit HEVC）。教訓：GUI 改動只在 Linux 測過，Windows 播放沒有自動測試。

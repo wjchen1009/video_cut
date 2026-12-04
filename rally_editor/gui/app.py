@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self.redo_stack = []
         self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
         self._stop_from, self._stop_armed = 0.0, False
+        self.proxy_pct = None
         self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
         self._threads = []
 
@@ -111,6 +112,14 @@ class MainWindow(QMainWindow):
         self.view = VideoView()
         self.player.setVideoSink(self.view.sink)
         self.player.positionChanged.connect(self._on_position)
+        self._pending_resume = None
+        self.player.mediaStatusChanged.connect(self._media_status)
+        self._last_frame = 0.0
+        self.view.sink.videoFrameChanged.connect(lambda _f: setattr(self, "_last_frame", time.monotonic()))
+        self._poster_busy = False
+        self._watchdog = QTimer(self)
+        self._watchdog.timeout.connect(self._frame_watchdog)
+        self._watchdog.start(700)
 
         self.overview = OverviewTimeline()
         self.overview.seek.connect(self._seek_select)
@@ -422,10 +431,43 @@ class MainWindow(QMainWindow):
         self.select(0)
         self.setWindowTitle(f"桌球對打剪輯 — {os.path.basename(self.project.video)}")
         self._background(lambda: waveform(self.project.video), self._set_wave)
-        if not os.path.isfile(proxy_path(path)):
-            self.status.setText("正在背景產生預覽用影片（完成後拖動會更順）…")
-            self._background(lambda: make_proxy(self.project.video, proxy_path(path)),
-                             lambda _: self.status.setText("預覽用影片已產生，下次開啟會自動使用。"))
+        self.proxy_pct = None if os.path.isfile(proxy_path(path)) else 0
+        if self.proxy_pct is not None:
+            self.status.setText("正在背景產生預覽用影片（第一次開啟這支影片才需要）…")
+            bridge = self._proxy_bridge = _ProgressBridge()
+            bridge.progress.connect(self._proxy_progress)
+            video, out, duration = self.project.video, proxy_path(path), self.project.duration
+            self._background(lambda: make_proxy(video, out, progress=lambda p: bridge.progress.emit("", p),
+                                                duration=duration),
+                             lambda _: self._proxy_ready(path, out),
+                             lambda msg: self.status.setText("預覽用影片產生失敗：" + msg))
+
+    def _media_status(self, status):
+        """換上預覽影片後，等載入完成再回到原本的位置（載入前設定位置會被忽略）。"""
+        if status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self._pending_resume:
+            pos, playing, stop_at = self._pending_resume
+            self._pending_resume = None
+            self.player.setPosition(pos)
+            if playing:
+                self.stop_at = stop_at
+                self.player.play()
+            else:
+                self._show_poster(pos / 1000)
+
+    def _proxy_progress(self, _label, pct):
+        self.proxy_pct = pct
+        self.status.setText(f"正在產生預覽用影片 {pct:.0f}%（完成前播放可能沒有畫面，完成後會自動切換）")
+
+    def _proxy_ready(self, project_path, proxy):
+        """預覽影片做好就立刻換上（保留播放位置與播放狀態）。"""
+        self.proxy_pct = None
+        if self.project_path != project_path:
+            return
+        pos = self.player.position()
+        playing = self.player.playbackState() == QMediaPlayer.PlayingState
+        self._pending_resume = (pos, playing, self.stop_at)
+        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(proxy)))
+        self.status.setText("預覽用影片已產生並換上，播放、拖動會更順。")
 
     def _background(self, fn, on_done, on_fail=None):
         worker = Worker(fn)
@@ -434,7 +476,16 @@ class MainWindow(QMainWindow):
         self._threads.append(worker)
         worker.start()
 
-    def _show_poster(self, t):
+    def _frame_watchdog(self):
+        """播放中卻收不到畫面（例如 Windows 上直接播 4K HDR 原影片）：改用截圖一張張補上，至少看得到畫面。"""
+        if (self.project and self.player.playbackState() == QMediaPlayer.PlayingState
+                and time.monotonic() - self._last_frame > 1.0 and not self._poster_busy):
+            self._show_poster(self.player.position() / 1000, force=True)
+            if self.proxy_pct is not None:
+                self.status.setText(f"預覽用影片還在產生（{self.proxy_pct:.0f}%），現在播放畫面會一頓一頓；"
+                                    "完成後會自動切換成順暢的畫面。")
+
+    def _show_poster(self, t, force=False):
         """切換段落時先顯示該時間的畫面（播放器還沒畫出來之前不會是黑的）。"""
         from rally_editor.calibration import extract_frame
         video = self.project.video
@@ -445,12 +496,18 @@ class MainWindow(QMainWindow):
             return img.convert("RGB")
 
         def show(img):
+            self._poster_busy = False
             data = img.tobytes()
             q = QImage(data, img.width, img.height, img.width * 3, QImage.Format_RGB888).copy()
-            if self.player.playbackState() != QMediaPlayer.PlayingState:
+            if force or self.player.playbackState() != QMediaPlayer.PlayingState:
                 self.view.image = q
                 self.view.update()
-        self._background(grab, show, lambda _: None)
+
+        def fail(_msg):
+            self._poster_busy = False
+        if force:
+            self._poster_busy = True
+        self._background(grab, show, fail)
 
     def _set_wave(self, wave):
         self.detail.wave = wave
@@ -773,9 +830,31 @@ class MainWindow(QMainWindow):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    # 影片畫面一律轉成一般記憶體中的影像（硬體解碼的畫面在某些 Windows 顯示卡上轉不出來，畫面會不動）
+    os.environ.setdefault("QT_DISABLE_HW_TEXTURES_CONVERSION", "1")
     app = QApplication(sys.argv[:1])
     win = MainWindow(argv[0] if argv else None)
     win.show()
+    playtest = os.environ.get("RALLY_GUI_PLAYTEST")
+    if playtest:   # 自動測試：按「播放這段」，檢查畫面真的有在動，結果寫到檔案
+        frames = []
+        win.view.sink.videoFrameChanged.connect(lambda f: frames.append(not f.toImage().isNull()))
+
+        def start():
+            frames.clear()
+            win._start_pos = win.player.position()
+            win.play_segment()
+
+        def finish():
+            images = [win.view.image.copy()]
+            ok = sum(frames)
+            with open(playtest, "w", encoding="utf-8") as f:
+                f.write(f"frames={len(frames)} images={ok} pos_start={win._start_pos} "
+                        f"pos_end={win.player.position()} state={win.player.playbackState().name}\n")
+            images.clear()
+            app.quit()
+        QTimer.singleShot(4000, start)
+        QTimer.singleShot(8000, finish)
     shot = os.environ.get("RALLY_GUI_SCREENSHOT")
     if shot:   # 開發用：自動截圖後結束
         def grab():

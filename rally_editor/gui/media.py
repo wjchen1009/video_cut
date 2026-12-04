@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import threading
 
 import numpy as np
 
@@ -12,17 +13,34 @@ def proxy_path(project_path: str) -> str:
     return os.path.splitext(project_path)[0] + "_預覽.mp4"
 
 
-def make_proxy(video: str, out: str, height: int = 720) -> None:
+def make_proxy(video: str, out: str, height: int = 720, progress=None, duration: float = 0.0) -> None:
     """預覽用影片：720p H.264、每 0.5 秒一個關鍵畫面（拖動、跳轉很順）、HDR 轉成一般色彩也能播放。
-    只給介面預覽用，最後輸出一律用原影片。"""
+    只給介面預覽用，最後輸出一律用原影片。progress(0～100) 回報進度（需要 duration）。"""
     tmp = out + ".part.mp4"
-    cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", video,
+    cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostats", "-y", "-i", video,
            "-map", "0:v:0", "-map", "0:a:0?", "-vf", f"scale=-2:{height},format=yuv420p",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "15", "-keyint_min", "15",
-           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", tmp]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip())
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-progress", "pipe:1", tmp]
+    kwargs = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", **kwargs)
+    err = []
+    reader = threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    last = -1
+    for line in proc.stdout:
+        if progress and duration > 0 and line.startswith("out_time_us="):
+            try:
+                pct = int(min(99, int(line.split("=", 1)[1]) / 1e6 / duration * 100))
+            except ValueError:
+                continue
+            if pct != last:
+                last = pct
+                progress(pct)
+    proc.wait()
+    reader.join()
+    if proc.returncode != 0:
+        raise RuntimeError("".join(err).strip())
     os.replace(tmp, out)
 
 

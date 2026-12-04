@@ -44,6 +44,32 @@ def main() -> int:
         annotate("smoke gui", f"視窗介面沒有成功開啟（exit {r.returncode}）")
         return 1
     print("視窗介面截圖 OK", flush=True)
+
+    # 播放測試：一般 H.264，以及 iPhone 那種 10-bit HEVC（還沒有預覽影片時直接播原影片）
+    subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=1920x1080:rate=30:duration=12", "-f", "lavfi", "-i", "sine=frequency=800:duration=12",
+                    "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params", "log-level=error",
+                    "-c:a", "aac", "-shortest", "smoke/hevc10.mov"], check=True)
+    for name, video in (("h264", "smoke/test.mp4"), ("hevc10", "smoke/hevc10.mov")):
+        proj = f"smoke/play_{name}.json"
+        r = subprocess.run([exe, "--cli", "import", video, "smoke/ai_list.csv", "-o", proj],
+                           env=dict(os.environ, RALLY_LOG=os.path.abspath(f"smoke/play_{name}_import.log")), timeout=300)
+        result = os.path.abspath(f"smoke/play_{name}.txt")
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", RALLY_GUI_PLAYTEST=result,
+                   RALLY_LOG=os.path.abspath(f"smoke/play_{name}.log"))
+        subprocess.run([exe, proj], env=env, timeout=300)
+        text = open(result, encoding="utf-8").read().strip() if os.path.isfile(result) else "(沒有結果)"
+        print(f"== 播放測試 {name}: {text}", flush=True)
+        fields = dict(x.split("=", 1) for x in text.split() if "=" in x)
+        try:
+            moved = int(fields.get("pos_end", 0)) - int(fields.get("pos_start", 0))
+            good = int(fields.get("images", 0))
+        except ValueError:
+            moved, good = 0, 0
+        if good < 10 or moved < 1500:
+            annotate(f"smoke play {name}", f"按播放後畫面沒有在動：{text}")
+            return 1
+    print("播放測試 OK", flush=True)
     return 0
 
 
