@@ -220,6 +220,11 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    from rally_editor.gui.app import main
+    return main([args.project] if args.project else [])
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     from rally_editor.project import load_project
     from rally_editor.review import make_review_video
@@ -413,6 +418,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ex.add_argument("--crf", type=int, default=18, help="畫質（預設 18）")
     p_ex.add_argument("--preset", default="medium", help="x264 速度（預設 medium）")
     p_ex.set_defaults(func=cmd_export)
+
+    p_gui = sub.add_parser("gui", help="開啟視窗介面（逐段確認、微調、合併輸出）")
+    p_gui.add_argument("project", nargs="?", help="專案檔（.json）")
+    p_gui.set_defaults(func=cmd_gui)
 
     p_rv = sub.add_parser("review", help="從專案檔輸出檢查用影片（720p，標出第幾分、原影片時間、信心）")
     p_rv.add_argument("project", help="專案檔（.json）")

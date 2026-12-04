@@ -4,3 +4,4 @@ Pillow>=10.1
 numpy>=1.24
 mediapipe>=0.10.14  # 姿勢偵測（Apache 2.0）；模型第一次使用時自動下載到 models/
 # OpenCV（cv2，鏡頭追蹤用）會隨 mediapipe 一起安裝（opencv-contrib-python），不要另外裝 opencv-python 以免衝突。
+PySide6>=6.6  # 視窗介面（LGPL）

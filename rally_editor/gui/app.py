@@ -1,0 +1,475 @@
+"""主視窗：大預覽畫面、段落清單、時間軸；逐段確認／剪除、微調起訖點，最後合併輸出。
+
+鍵盤：空白 播放／暫停｜Enter 保留並跳下一段｜Delete 剪除並跳下一段｜← → 移動起點或終點 0.25 秒
+（Shift 1 秒）｜Tab 切換起點／終點｜I／O 把起點／終點設在目前位置｜N 在目前位置新增一段｜
+PageUp／PageDown 上／下一段｜Q 快速檢查（開頭、結尾各 2 秒）｜Ctrl+Z 復原｜Ctrl+S 儲存｜Ctrl+E 輸出
+"""
+
+import copy
+import os
+import sys
+import threading
+
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
+                               QLabel, QMainWindow, QMessageBox, QProgressDialog, QPushButton, QSplitter,
+                               QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
+
+from rally_editor.gui.media import make_proxy, proxy_path, waveform
+from rally_editor.gui.timeline import COLORS, DetailTimeline, OverviewTimeline, fmt
+from rally_editor.project import ProjectPoint, export_project, load_project, save_project
+
+STEP, BIG_STEP = 0.25, 1.0
+
+
+class VideoView(QWidget):
+    """預覽畫面：自己畫影像（方便疊上文字），比例不變、置中。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.sink = QVideoSink(self)
+        self.sink.videoFrameChanged.connect(self._frame)
+        self.image = QImage()
+        self.overlay = ""
+        self.overlay_color = QColor(60, 60, 60)
+        self.setMinimumSize(640, 360)
+
+    def _frame(self, frame):
+        img = frame.toImage()
+        if not img.isNull():
+            self.image = img
+            self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(self.rect(), Qt.black)
+        if not self.image.isNull():
+            s = self.image.size().scaled(self.size(), Qt.KeepAspectRatio)
+            r = QRectF((self.width() - s.width()) / 2, (self.height() - s.height()) / 2, s.width(), s.height())
+            p.drawImage(r, self.image)
+        if self.overlay:
+            p.setFont(QFont("", 15, QFont.Bold))
+            m = p.fontMetrics()
+            w = m.horizontalAdvance(self.overlay) + 24
+            c = QColor(self.overlay_color)
+            c.setAlpha(200)
+            p.fillRect(QRectF(12, 12, w, m.height() + 12), c)
+            p.setPen(Qt.white)
+            p.drawText(QRectF(12, 12, w, m.height() + 12), Qt.AlignCenter, self.overlay)
+
+
+class Worker(QObject):
+    """在背景執行緒跑 fn，完成後用 Qt 訊號通知（訊號會回到介面執行緒）。關閉視窗時不會卡住。"""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            self.done.emit(self.fn())
+        except Exception as e:  # 顯示給使用者
+            self.failed.emit(str(e))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, project_path: str | None = None):
+        super().__init__()
+        self.setWindowTitle("桌球對打剪輯")
+        self.resize(1600, 960)
+        self.project = None
+        self.project_path = None
+        self.points: list[ProjectPoint] = []
+        self.current = -1
+        self.undo_stack = []
+        self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
+        self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
+        self._threads = []
+
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.view = VideoView()
+        self.player.setVideoSink(self.view.sink)
+        self.player.positionChanged.connect(self._on_position)
+
+        self.overview = OverviewTimeline()
+        self.overview.seek.connect(self._seek_select)
+        self.detail = DetailTimeline()
+        self.detail.edge_moved.connect(self._drag_edge)
+        self.detail.seek.connect(lambda t: self.seek(t))
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["#", "開始", "結束", "長度", "信心", "決定"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.itemSelectionChanged.connect(self._table_selected)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.reasons = QTextEdit()
+        self.reasons.setReadOnly(True)
+        self.reasons.setMaximumHeight(140)
+        self.reasons.setFocusPolicy(Qt.NoFocus)
+        self.summary = QLabel()
+        self.only_problems = QCheckBox("只看有問題的（🟡🔴）")
+        self.only_problems.setFocusPolicy(Qt.NoFocus)
+
+        def button(text, fn, tip=""):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            b.setToolTip(tip)
+            b.setFocusPolicy(Qt.NoFocus)
+            return b
+
+        controls = QHBoxLayout()
+        for w in [button("◀ 上一段", lambda: self.step_segment(-1), "PageUp"),
+                  button("▶ 播放這段", self.play_segment, "空白鍵 播放／暫停"),
+                  button("快速檢查", self.quick_check, "Q：開頭、結尾各 2 秒"),
+                  button("起點 −", lambda: self.nudge("start", -STEP), "選起點後按 ←"),
+                  button("起點 +", lambda: self.nudge("start", STEP)),
+                  button("終點 −", lambda: self.nudge("end", -STEP)),
+                  button("終點 +", lambda: self.nudge("end", STEP), "選終點後按 →"),
+                  button("✔ 保留", lambda: self.decide(True), "Enter"),
+                  button("✘ 剪除", lambda: self.decide(False), "Delete"),
+                  button("＋ 新增一段", self.add_segment, "N：在目前位置新增"),
+                  button("下一段 ▶", lambda: self.step_segment(1), "PageDown")]:
+            controls.addWidget(w)
+        self.status = QLabel()
+
+        left = QVBoxLayout()
+        left.addWidget(self.view, 1)
+        left.addLayout(controls)
+        left.addWidget(self.detail)
+        left.addWidget(self.status)
+        right = QVBoxLayout()
+        right.addWidget(self.summary)
+        right.addWidget(self.only_problems)
+        right.addWidget(self.table, 1)
+        right.addWidget(QLabel("判斷理由："))
+        right.addWidget(self.reasons)
+        lw, rw = QWidget(), QWidget()
+        lw.setLayout(left)
+        rw.setLayout(right)
+        split = QSplitter()
+        split.addWidget(lw)
+        split.addWidget(rw)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 1)
+        split.setSizes([1150, 430])
+        root = QVBoxLayout()
+        root.addWidget(split, 1)
+        root.addWidget(self.overview)
+        central = QWidget()
+        central.setLayout(root)
+        self.setCentralWidget(central)
+
+        tb = self.addToolBar("工具")
+        for text, fn, key in [("開啟專案", self.open_project_dialog, "Ctrl+O"),
+                              ("儲存", self.save, "Ctrl+S"),
+                              ("復原", self.undo, "Ctrl+Z"),
+                              ("合併輸出…", self.export, "Ctrl+E")]:
+            a = QAction(text, self)
+            a.setShortcut(QKeySequence(key))
+            a.triggered.connect(fn)
+            tb.addAction(a)
+
+        keys = {Qt.Key_Space: self.toggle_play, Qt.Key_Return: lambda: self.decide(True),
+                Qt.Key_Enter: lambda: self.decide(True), Qt.Key_Delete: lambda: self.decide(False),
+                Qt.Key_Tab: self.toggle_edge, Qt.Key_I: lambda: self.set_edge_here("start"),
+                Qt.Key_O: lambda: self.set_edge_here("end"), Qt.Key_N: self.add_segment,
+                Qt.Key_Q: self.quick_check, Qt.Key_PageUp: lambda: self.step_segment(-1),
+                Qt.Key_PageDown: lambda: self.step_segment(1),
+                Qt.Key_Left: lambda: self.nudge(self.detail.active_edge, -STEP),
+                Qt.Key_Right: lambda: self.nudge(self.detail.active_edge, STEP)}
+        for key, fn in keys.items():
+            QShortcut(QKeySequence(key), self, activated=fn)
+        QShortcut(QKeySequence(Qt.SHIFT | Qt.Key_Left), self, activated=lambda: self.nudge(self.detail.active_edge, -BIG_STEP))
+        QShortcut(QKeySequence(Qt.SHIFT | Qt.Key_Right), self, activated=lambda: self.nudge(self.detail.active_edge, BIG_STEP))
+
+        if project_path:
+            self.load(project_path)
+
+    # ---- 載入／存檔 ----
+    def open_project_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self, "開啟專案檔", "", "專案檔 (*.json)")
+        if path:
+            self.load(path)
+
+    def load(self, path):
+        self.project = load_project(path)
+        self.project_path = path
+        self.points = sorted(self.project.points, key=lambda p: p.clip_start)
+        self.project.points = self.points
+        source = proxy_path(path) if os.path.isfile(proxy_path(path)) else self.project.video
+        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(source)))
+        self.overview.set_data(self.project.duration, self.points)
+        self.refresh_table()
+        self.select(0)
+        self.setWindowTitle(f"桌球對打剪輯 — {os.path.basename(self.project.video)}")
+        self._background(lambda: waveform(self.project.video), self._set_wave)
+        if not os.path.isfile(proxy_path(path)):
+            self.status.setText("正在背景產生預覽用影片（完成後拖動會更順）…")
+            self._background(lambda: make_proxy(self.project.video, proxy_path(path)),
+                             lambda _: self.status.setText("預覽用影片已產生，下次開啟會自動使用。"))
+
+    def _background(self, fn, on_done, on_fail=None):
+        worker = Worker(fn)
+        worker.done.connect(on_done)
+        worker.failed.connect(on_fail or (lambda msg: self.status.setText("背景工作失敗：" + msg)))
+        self._threads.append(worker)
+        worker.start()
+
+    def _show_poster(self, t):
+        """切換段落時先顯示該時間的畫面（播放器還沒畫出來之前不會是黑的）。"""
+        from rally_editor.calibration import extract_frame
+        video = self.project.video
+
+        def grab():
+            img = extract_frame(video, t)
+            img.thumbnail((1280, 720))
+            return img.convert("RGB")
+
+        def show(img):
+            data = img.tobytes()
+            q = QImage(data, img.width, img.height, img.width * 3, QImage.Format_RGB888).copy()
+            if self.player.playbackState() != QMediaPlayer.PlayingState:
+                self.view.image = q
+                self.view.update()
+        self._background(grab, show, lambda _: None)
+
+    def _set_wave(self, wave):
+        self.detail.wave = wave
+        self.detail.update()
+
+    def save(self):
+        if self.project:
+            save_project(self.project, self.project_path)
+            self.status.setText("已儲存 " + os.path.basename(self.project_path))
+
+    def _changed(self):
+        self.save()   # 自動存檔
+        self.refresh_table()
+        self.select(self.current, seek=False)
+
+    def _snapshot(self):
+        self.undo_stack.append((copy.deepcopy(self.points), self.current))
+        self.undo_stack = self.undo_stack[-200:]
+
+    def undo(self):
+        if self.undo_stack:
+            self.points[:], self.current = self.undo_stack.pop()
+            self._changed()
+
+    # ---- 清單 ----
+    def refresh_table(self):
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(self.points))
+        for i, p in enumerate(self.points):
+            values = [str(i + 1), fmt(p.clip_start), fmt(p.clip_end), f"{p.clip_end - p.clip_start:.1f}s",
+                      p.confidence or "手動", "保留" if p.keep else "剪除"]
+            for c, v in enumerate(values):
+                item = QTableWidgetItem(v)
+                item.setTextAlignment(Qt.AlignCenter)
+                if not p.keep:
+                    item.setForeground(QColor(140, 140, 140))
+                self.table.setItem(i, c, item)
+        self.table.blockSignals(False)
+        kept = [p for p in self.points if p.keep]
+        total = sum(p.clip_end - p.clip_start for p in kept)
+        counts = {k: sum(p.confidence == k for p in self.points) for k in ("🟢", "🟡", "🔴")}
+        self.summary.setText(f"共 {len(self.points)} 段，保留 {len(kept)} 段（{fmt(total)}）\n"
+                             f"🟢 {counts['🟢']}　🟡 {counts['🟡']}　🔴 {counts['🔴']}")
+        self.overview.update()
+
+    def _table_selected(self):
+        rows = self.table.selectionModel().selectedRows()
+        if rows and rows[0].row() != self.current:
+            self.select(rows[0].row())
+
+    def select(self, i, seek=True):
+        if not self.points:
+            return
+        i = max(0, min(i, len(self.points) - 1))
+        self.current = i
+        p = self.points[i]
+        self.overview.selected = i
+        self.detail.set_segment(p.clip_start, p.clip_end, p.confidence, p.keep)
+        self.detail.hits = []
+        self.reasons.setText("\n".join(f"• {r}" for r in p.reasons) or "（沒有特別的問題）")
+        self.view.overlay = (f"第 {i + 1} 段　{fmt(p.clip_start)} – {fmt(p.clip_end)}　"
+                             f"{p.confidence or '手動'}　{'保留' if p.keep else '剪除'}")
+        self.view.overlay_color = COLORS.get(p.confidence, QColor(70, 110, 190)) if p.keep else QColor(90, 90, 90)
+        self.view.update()
+        self.table.blockSignals(True)
+        self.table.selectRow(i)
+        self.table.blockSignals(False)
+        if seek:
+            self.stop_at = None
+            self.seek(p.clip_start)
+            self._show_poster(p.clip_start)
+
+    def step_segment(self, d):
+        i = self.current + d
+        while 0 <= i < len(self.points) and self.only_problems.isChecked() and self.points[i].confidence == "🟢":
+            i += d
+        if 0 <= i < len(self.points):
+            self.select(i)
+
+    # ---- 播放 ----
+    def seek(self, t):
+        self.player.setPosition(int(max(0.0, t) * 1000))
+
+    def _seek_select(self, t):
+        if self.points:
+            i = min(range(len(self.points)),
+                    key=lambda k: 0 if self.points[k].clip_start <= t <= self.points[k].clip_end
+                    else min(abs(self.points[k].clip_start - t), abs(self.points[k].clip_end - t)))
+            self.select(i, seek=False)
+        self.seek(t)
+
+    def _on_position(self, ms):
+        t = ms / 1000
+        self.overview.position = self.detail.position = t
+        self.overview.update()
+        self.detail.update()
+        if self.quick_end_jump is not None and t >= self.quick_end_jump[0]:
+            jump_to, self.quick_end_jump = self.quick_end_jump[1], None
+            self.seek(jump_to)
+        elif self.stop_at is not None and t >= self.stop_at:
+            self.player.pause()
+            self.stop_at = None
+
+    def toggle_play(self):
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def play_segment(self):
+        if self.current >= 0:
+            p = self.points[self.current]
+            self.seek(p.clip_start)
+            self.stop_at = p.clip_end
+            self.player.play()
+
+    def quick_check(self):
+        """開頭 2 秒 → 跳到結尾前 2 秒 → 播到結尾停（規格第 6 節）。"""
+        if self.current >= 0:
+            p = self.points[self.current]
+            if p.clip_end - p.clip_start > 5:
+                self.quick_end_jump = (p.clip_start + 2, p.clip_end - 2)
+            self.seek(p.clip_start)
+            self.stop_at = p.clip_end
+            self.player.play()
+
+    # ---- 編輯 ----
+    def nudge(self, edge, delta):
+        if self.current < 0:
+            return
+        p = self.points[self.current]
+        self._snapshot()
+        self._set_edge(p, edge, (p.clip_start if edge == "start" else p.clip_end) + delta)
+        self.detail.active_edge = edge
+        self._changed()
+        self.seek(p.clip_start if edge == "start" else max(p.clip_start, p.clip_end - 1.5))
+
+    def _set_edge(self, p, edge, t):
+        t = min(max(0.0, t), self.project.duration)
+        if edge == "start":
+            p.clip_start = round(min(t, p.clip_end - 0.2), 3)
+        else:
+            p.clip_end = round(max(t, p.clip_start + 0.2), 3)
+        p.edited = True
+
+    def _drag_edge(self, edge, t):
+        if self.current >= 0:
+            if not getattr(self, "_dragging", False):
+                self._snapshot()
+                self._dragging = True
+                QTimer.singleShot(400, lambda: setattr(self, "_dragging", False))
+            self._set_edge(self.points[self.current], edge, t)
+            self._changed()
+            self.seek(t)
+
+    def toggle_edge(self):
+        self.detail.active_edge = "end" if self.detail.active_edge == "start" else "start"
+        self.detail.update()
+
+    def set_edge_here(self, edge):
+        if self.current >= 0:
+            self._snapshot()
+            self._set_edge(self.points[self.current], edge, self.player.position() / 1000)
+            self.detail.active_edge = edge
+            self._changed()
+
+    def decide(self, keep):
+        if self.current >= 0:
+            self._snapshot()
+            p = self.points[self.current]
+            p.keep = keep
+            p.edited = True
+            self._changed()
+            self.step_segment(1)
+
+    def add_segment(self):
+        if not self.project:
+            return
+        self._snapshot()
+        t = self.player.position() / 1000
+        p = ProjectPoint(clip_start=round(t, 3), clip_end=round(min(self.project.duration, t + 6), 3),
+                         toss=t + 1, last_hit=t + 5, confidence="", reasons=["手動新增"], edited=True)
+        self.points.append(p)
+        self.points.sort(key=lambda q: q.clip_start)
+        self.current = self.points.index(p)
+        self._changed()
+        self.select(self.current)
+
+    # ---- 輸出 ----
+    def export(self):
+        if not self.project:
+            return
+        default = os.path.splitext(self.project.video)[0] + "_剪輯版.mp4"
+        out, _ = QFileDialog.getSaveFileName(self, "合併輸出", default, "影片 (*.mp4)")
+        if not out:
+            return
+        self.save()
+        dlg = QProgressDialog("合併輸出中…（用原影片，畫質不變）", None, 0, 0, self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.show()
+
+        def finished(records):
+            dlg.close()
+            QMessageBox.information(self, "完成", f"已輸出 {len(records)} 段：\n{out}\n時間碼清單在同一個資料夾。")
+
+        def failed(msg):
+            dlg.close()
+            QMessageBox.warning(self, "輸出失敗", msg)
+
+        self._background(lambda: export_project(self.project, out), finished, failed)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    app = QApplication(sys.argv[:1])
+    win = MainWindow(argv[0] if argv else None)
+    win.show()
+    shot = os.environ.get("RALLY_GUI_SCREENSHOT")
+    if shot:   # 開發用：自動截圖後結束
+        def grab():
+            win.grab().save(shot)
+            app.quit()
+        QTimer.singleShot(int(os.environ.get("RALLY_GUI_SCREENSHOT_DELAY", "5000")), grab)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

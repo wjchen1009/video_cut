@@ -86,6 +86,25 @@ python -m rally_editor export 專案.json -o 剪輯版.mp4 [--video 原影片新
 ```
 只依專案檔剪輯，不重新分析（幾秒鐘就完成）。原影片搬家時用 `--video` 指定新位置。
 
+### 視窗介面（第 2 階段原型）
+```
+python -m rally_editor gui 專案.json
+```
+大預覽畫面＋段落清單＋時間軸（整場總覽、目前段落放大含聲音波形）。逐段決定保留／剪除、微調起訖點，每次修改自動存回專案檔，最後「合併輸出」用原影片輸出。
+第一次開啟會在背景產生預覽用影片（720p、拖動順暢）。截圖：`docs/介面原型_*.jpg`。
+
+| 按鍵 | 功能 |
+|---|---|
+| 空白 | 播放／暫停 |
+| Enter／Delete | 保留／剪除，並跳到下一段 |
+| ← →（Shift 加大） | 移動起點或終點 0.25 秒（1 秒） |
+| Tab | 切換調整起點／終點 |
+| I／O | 把起點／終點設在目前播放位置 |
+| N | 在目前位置新增一段（補漏掉的球） |
+| PageUp／PageDown | 上一段／下一段（勾選「只看有問題的」會跳過 🟢） |
+| Q | 快速檢查（開頭、結尾各 2 秒） |
+| Ctrl+Z／Ctrl+S／Ctrl+E | 復原／儲存／合併輸出 |
+
 ### 檢查用影片
 ```
 python -m rally_editor review 專案.json -o 檢查用.mp4
@@ -122,6 +141,8 @@ rally_editor/        程式本體
   events.py          裁判／計分板動作偵測（情況 A）
   judge.py           實驗：證據加分＋前後文判斷
   review.py          檢查用影片
+  gui/               視窗介面（app.py 主視窗、timeline.py 時間軸、media.py 預覽用影片與波形）
+docs/                介面截圖
 reference/           測試影片的參考答案（JSON）；results/ 是第 1 階段驗收的評估報告
 calibrations/        測試影片的標定檔
   ffmpeg_tools.py    尋找 ffmpeg / ffprobe
