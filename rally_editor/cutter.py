@@ -5,6 +5,7 @@
 
 import os
 import subprocess
+import threading
 import tempfile
 from dataclasses import dataclass
 from typing import Callable
@@ -100,17 +101,34 @@ def _video_codec_args(info: VideoInfo, settings: EncodeSettings) -> list[str]:
     return ["-c:v", "libx264", "-crf", str(settings.crf), "-preset", settings.preset, "-pix_fmt", pix_fmt]
 
 
-def _encode_segment(info: VideoInfo, seg: Segment, out_path: str, settings: EncodeSettings) -> None:
-    cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+def _encode_segment(info: VideoInfo, seg: Segment, out_path: str, settings: EncodeSettings,
+                    on_time: Callable[[float], None] | None = None) -> None:
+    """編碼一段；on_time(已編碼秒數) 會在編碼過程中被呼叫（用來顯示百分比）。"""
+    cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostats", "-y",
            "-ss", f"{seg.start:.3f}", "-t", f"{seg.duration:.3f}", "-i", info.path,
            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
            *_video_codec_args(info, settings), *_color_args(info),
            "-af", f"afade=t=in:d={AUDIO_FADE},afade=t=out:st={max(0.0, seg.duration - AUDIO_FADE):.3f}:d={AUDIO_FADE}",
            "-c:a", "aac", "-b:a", settings.audio_bitrate,
-           "-avoid_negative_ts", "make_zero", out_path]
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if result.returncode != 0:
-        raise RuntimeError(f"編碼 {seg.start:.3f}-{seg.end:.3f} 失敗：{result.stderr.strip()}")
+           "-avoid_negative_ts", "make_zero", "-progress", "pipe:1", out_path]
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000   # CREATE_NO_WINDOW
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", **kwargs)
+    err_chunks = []
+    reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    for line in proc.stdout:
+        if on_time and line.startswith("out_time_us="):
+            try:
+                on_time(max(0.0, int(line.split("=", 1)[1]) / 1e6))
+            except ValueError:
+                pass
+    proc.wait()
+    reader.join()
+    if proc.returncode != 0:
+        raise RuntimeError(f"編碼 {seg.start:.3f}-{seg.end:.3f} 失敗：{''.join(err_chunks).strip()}")
 
 
 def _media_duration(path: str) -> float:
@@ -138,11 +156,13 @@ def _concat(parts: list[str], output: str) -> None:
 
 def cut_video(input_path: str, segments: list[Segment], output: str,
               settings: EncodeSettings | None = None,
-              progress: Callable[[int, int, Segment], None] | None = None) -> list[CutClip]:
+              progress: Callable[[int, int, Segment], None] | None = None,
+              percent: Callable[[float], None] | None = None) -> list[CutClip]:
     """依時間區間剪出影片，回傳每段的原影片時間與剪輯版時間。
 
     每段編碼後的長度會因聲音封包對齊而比區間略長（約數十毫秒），
     剪輯版時間用實際長度累加，避免長影片時間碼越來越偏。
+    percent(0～100) 依「已編碼的秒數／總秒數」回報整體進度（接合約佔最後 1%）。
     """
     settings = settings or EncodeSettings()
     info = probe(input_path, check_silence=False)
@@ -153,14 +173,23 @@ def cut_video(input_path: str, segments: list[Segment], output: str,
     out_dir = os.path.dirname(os.path.abspath(output))
     with tempfile.TemporaryDirectory(prefix="rally_cut_", dir=out_dir) as tmp:
         parts, clips, edited = [], [], 0.0
+        total = sum(s.duration for s in segments) or 1.0
+        done = 0.0
         for i, seg in enumerate(segments, 1):
             if progress:
                 progress(i, len(segments), seg)
             part = os.path.join(tmp, f"part_{i:04d}.mp4")
-            _encode_segment(info, seg, part, settings)
+            on_time = None
+            if percent:
+                base = done
+                on_time = lambda t, base=base, d=seg.duration: percent(99.0 * (base + min(t, d)) / total)
+            _encode_segment(info, seg, part, settings, on_time)
+            done += seg.duration
             parts.append(part)
             length = _media_duration(part)
             clips.append(CutClip(seg, edited, edited + length))
             edited += length
         _concat(parts, output)
+    if percent:
+        percent(100.0)
     return clips

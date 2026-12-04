@@ -108,13 +108,13 @@ def load_project(path: str) -> Project:
 
 
 def export_project(project: Project, output: str, settings: EncodeSettings | None = None,
-                   video: str | None = None, progress=None) -> list[ClipRecord]:
+                   video: str | None = None, progress=None, percent=None) -> list[ClipRecord]:
     """依專案輸出剪輯版影片與時間碼清單（只輸出 keep 的分）。回傳時間碼清單的每一列。"""
     video = video or project.video
     kept = sorted((p for p in project.points if p.keep), key=lambda p: p.clip_start)
     if not kept:
         raise ValueError("專案中沒有要輸出的分（keep 都是 false）")
-    cut = cut_video(video, [Segment(p.clip_start, p.clip_end) for p in kept], output, settings, progress)
+    cut = cut_video(video, [Segment(p.clip_start, p.clip_end) for p in kept], output, settings, progress, percent)
     records = []
     for c in cut:
         inside = [p for p in kept if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]

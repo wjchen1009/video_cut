@@ -9,6 +9,7 @@ J／L（或 Ctrl+← →）往回／往前跳「跳轉秒數」｜1、3、5、0 
 import copy
 import os
 import sys
+import time
 import threading
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal
@@ -16,7 +17,7 @@ from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QHeaderView,
-                               QLabel, QMainWindow, QMessageBox, QProgressDialog, QPushButton, QSplitter,
+                               QLabel, QMainWindow, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from rally_editor.gui.media import make_proxy, proxy_path, waveform
@@ -591,9 +592,44 @@ class MainWindow(QMainWindow):
         if not out:
             return
         self.save()
-        dlg = QProgressDialog("合併輸出中…（用原影片，畫質不變）", None, 0, 0, self)
+        dlg = QProgressDialog("準備中…", None, 0, 1000, self)
+        dlg.setWindowTitle("合併輸出")
         dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(620)
+        dlg.setStyleSheet("QLabel { font-size: 16px; } QProgressBar { min-height: 30px; font-size: 15px; }")
+        bar = QProgressBar(dlg)
+        bar.setRange(0, 1000)
+        bar.setFormat("%p%")
+        bar.setTextVisible(True)
+        bar.setAlignment(Qt.AlignCenter)
+        dlg.setBar(bar)
+        dlg.setValue(0)
         dlg.show()
+        started = time.monotonic()
+        state = {"seg": "", "pct": 0.0}
+
+        def refresh():
+            pct = state["pct"]
+            dlg.setValue(int(pct * 10))
+            text = f"合併輸出中…（用原影片，畫質不變）\n{state['seg']}　{pct:.0f}%"
+            elapsed = time.monotonic() - started
+            if 3 < pct < 100 and elapsed > 5:
+                left = elapsed * (100 - pct) / pct
+                text += f"　預估還要 {int(left // 60)} 分 {int(left % 60):02d} 秒"
+            dlg.setLabelText(text)
+
+        bridge = self._export_bridge = _ProgressBridge()
+
+        def on_progress(label, pct):
+            if label:
+                state["seg"] = label
+            if pct >= 0:
+                state["pct"] = pct
+            refresh()
+        bridge.progress.connect(on_progress)
 
         def finished(records):
             dlg.close()
@@ -603,7 +639,10 @@ class MainWindow(QMainWindow):
             dlg.close()
             QMessageBox.warning(self, "輸出失敗", msg)
 
-        self._background(lambda: export_project(self.project, out), finished, failed)
+        self._background(lambda: export_project(
+            self.project, out,
+            progress=lambda i, n, seg: bridge.progress.emit(f"第 {i}/{n} 段", -1.0),
+            percent=lambda p: bridge.progress.emit("", p)), finished, failed)
 
 
 def main(argv=None):
