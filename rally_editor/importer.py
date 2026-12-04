@@ -62,6 +62,7 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
     """回傳（每一分的資料, 警告訊息）。找不到欄位名稱時，依 FIELDS 的順序讀。"""
     lines = [l for l in text.replace("\r", "").split("\n") if l.strip() and not l.strip().startswith("```")]
     rows, warnings, header = [], [], None
+    duplicates = 0
     for lineno, line in enumerate(lines, 1):
         if "," not in line:
             continue  # AI 的說明文字
@@ -83,7 +84,13 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
         if row["last_hit"] is None:
             warnings.append(f"第 {lineno} 行略過：沒有最後一拍時間")
             continue
+        same = lambda a, b: (a is None and b is None) or (a is not None and b is not None and abs(a - b) < 0.05)
+        if any(same(r["toss"], row["toss"]) and same(r["last_hit"], row["last_hit"]) for r in rows):
+            duplicates += 1   # AI 回覆裡同一張表出現兩次（常見）
+            continue
         rows.append(row)
+    if duplicates:
+        warnings.append(f"有 {duplicates} 列和前面重複（同一張表貼了兩次），已略過")
     return rows, warnings
 
 
