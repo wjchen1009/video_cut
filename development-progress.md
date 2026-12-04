@@ -271,3 +271,5 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - 採用：提示詞加比賽規則自我檢查、winner 沒把握填 unknown；重發球匯入預設剪除（`ProjectPoint.is_let`、keep=False、🔴）；cutter `AUDIO_FADE=0.04` 秒聲音淡入淡出、`MERGE_GAP=0.8` 秒內的兩段接成一段。
 - 不採用：局間黑場淡入淡出（規則要求硬切無轉場）、翻分後只留 0.5 秒（規則是 1.5 秒）。
 - 使用者表示要刪除觸網重發（對 Gemini 的要求）；剪輯規則檔仍寫「預設保留並標記」，程式折衷為「預設剪除但留在清單標 🔴」，**若使用者要正式改規則檔再問**。
+- v0.19.1：匯入時略過重複的列與重複的欄位名稱行（使用者把整段 AI 回覆貼上，表格出現兩次）。
+- v0.19.2：**使用者決定重發球一律刪除**。已改 `table-tennis-rally-editing-rules.md`（Lets：Always remove let rallies）、規格 4.4／4.5、提示詞說明；importer 重發 keep=False、不升 🔴，理由「重發球，已刪除（若不是重發，按 Enter 恢復）」；匯入視窗拿掉勾選框（指令版仍有 `--keep-lets`）。

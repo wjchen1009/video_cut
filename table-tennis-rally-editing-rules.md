@@ -40,8 +40,7 @@ For every clip, state in the final list whether Case A or Case B was used.
 
 ## Lets (serve or rally replayed)
 - If the umpire signals but the scoreboard does not change, treat it as a let.
-- By default, keep the let rally and mark its timestamp for me to review.
-- For a let in Case A, end the let clip 1.5 seconds after the umpire's let signal.
+- Always remove let rallies from the edit. Do not keep them.
 
 ## Noise from other tables
 - Only judge play at the main table in the frame. Ignore hit sounds and player movement from neighboring tables.

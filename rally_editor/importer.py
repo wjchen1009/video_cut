@@ -107,7 +107,7 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
                             tail_b: float = 1.0, tail_a: float = 1.5,
                             drop_lets: bool = True) -> tuple[Project, list[str]]:
     """依剪輯規則換算剪輯範圍，建立專案。回傳（專案, 警告訊息）。
-    drop_lets：note 寫「重發」的分預設剪除（仍留在清單裡，使用者可以恢復）。"""
+    drop_lets：剪輯規則是重發球一律刪除；note 寫「重發」的分設為剪除（仍以灰色留在清單裡，AI 誤判時可以恢復）。"""
     warnings, points = [], []
     for i, r in enumerate(sorted(rows, key=lambda r: r["toss"] if r["toss"] is not None else 0.0), 1):
         toss, last, event = r["toss"], r["last_hit"], r["event"]
@@ -125,8 +125,7 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
         conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
         let = is_let(r["note"])
         if let:
-            conf = "🔴"
-            reasons.append("重發球，預設剪除（要保留請按 Enter）" if drop_lets else "重發球，請確認是否保留")
+            reasons.append("重發球，已刪除（若不是重發，按 Enter 恢復）" if drop_lets else "重發球")
         elif conf != "🟢":
             reasons.append("AI 沒把握" if conf == "🔴" else "AI 不太確定")
         if r["note"]:
