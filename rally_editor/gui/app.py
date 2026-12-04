@@ -117,7 +117,7 @@ class MainWindow(QMainWindow):
         self.undo_stack = []
         self.redo_stack = []
         self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
-        self._stop_from, self._stop_armed = 0.0, False
+        self._stop_from, self._stop_armed, self._stop_started = 0.0, False, 0.0
         self.proxy_pct = None
         self.ready = False
         self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
@@ -680,6 +680,8 @@ class MainWindow(QMainWindow):
             self.status.setText("已儲存 " + os.path.basename(self.project_path))
 
     def _changed(self):
+        if self.stop_at is not None and 0 <= self.current < len(self.points):
+            self.stop_at = self.points[self.current].clip_end   # 播放中改了終點：照新的終點停
         self.save()   # 自動存檔
         self.refresh_table()
         self.select(self.current, seek=False)
@@ -807,8 +809,13 @@ class MainWindow(QMainWindow):
         elif self.stop_at is not None:
             # 剛跳轉時播放器可能先回報「跳轉前」的舊位置；要先看到段落內的位置才開始檢查，否則會一按播放就停
             if not self._stop_armed:
-                if self._stop_from - 0.5 <= t < self.stop_at - 0.05:
+                # 看到段落內的位置，或開始播放已超過 0.6 秒（舊位置早就更新了）就開始檢查
+                if (self._stop_from - 1.5 <= t < self.stop_at - 0.05
+                        or time.monotonic() - self._stop_started > 0.6):
                     self._stop_armed = True
+                    if t >= self.stop_at:
+                        self.player.pause()
+                        self.stop_at = None
             elif t >= self.stop_at:
                 self.player.pause()
                 self.stop_at = None
@@ -834,6 +841,13 @@ class MainWindow(QMainWindow):
             if t >= p.clip_end - 0.1 and t <= p.clip_end + 0.5:
                 self._play_range(p.clip_start, p.clip_end)
                 return
+        if self.current >= 0:   # 暫停後繼續播：還在這一段裡面，就照樣播到這段結尾停
+            p = self.points[self.current]
+            t = self.player.position() / 1000
+            if p.clip_start - 0.5 <= t < p.clip_end - 0.1:
+                self.stop_at, self._stop_from, self._stop_armed = p.clip_end, t, True
+                self.player.play()
+                return
         self.stop_at = None
         self.player.play()
 
@@ -841,6 +855,7 @@ class MainWindow(QMainWindow):
         self.stop_at = end
         self._stop_from = start
         self._stop_armed = False
+        self._stop_started = time.monotonic()
         self.seek(start)
         self.player.play()
         self.status.setText(f"播放 {fmt(start)} ～ {fmt(end)}（空白鍵暫停）")
