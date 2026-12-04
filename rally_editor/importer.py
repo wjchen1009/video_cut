@@ -113,6 +113,9 @@ def is_let(row: dict) -> bool:
     return any(w in (row.get("note") or "").lower() for w in LET_WORDS)
 
 
+NEAR_LET = "緊鄰重發球：AI 可能把重發判在隔壁這一分，請確認這一分是正常得分"
+
+
 def build_project_from_list(video: str, duration: float, rows: list[dict], lead: float = 1.0,
                             tail_b: float = 1.0, tail_a: float = 1.5,
                             drop_lets: bool = True) -> tuple[Project, list[str]]:
@@ -135,10 +138,12 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
         conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
         let = is_let(r)
         if let:
-            reasons.append("重發球，已刪除（若不是重發，按 Enter 恢復）" if drop_lets else "重發球")
+            conf = "🔴"   # AI 判斷重發不穩定（同一支影片兩次分析，重發的是哪一分會互換），一律請人確認
+            reasons.append("重發球，已刪除（AI 判斷重發常出錯，請確認；不是重發就按 Enter 恢復）"
+                           if drop_lets else "重發球（AI 判斷重發常出錯，請確認）")
         elif conf != "🟢":
             reasons.append("AI 沒把握" if conf == "🔴" else "AI 不太確定")
-        if r["note"]:
+        if r["note"] and not (let and r["note"].strip().lower() in ("重發", "重發球", "let")):
             reasons.append(r["note"])
         # 局數、比分只是參考：寫進備註（時間碼清單看得到），不放進判斷理由
         info = "　".join(x for x in (f"第 {r['game']} 局" if r.get("game") else "",
@@ -149,6 +154,18 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
                                    reasons=reasons, winner=WINNER.get(r["winner"].strip().lower(), r["winner"] or UNKNOWN),
                                    is_let=let, keep=not (let and drop_lets),
                                    note="；".join(x for x in (info, r["note"]) if x)))
+    # 重發球前後一分也標成不確定：AI 常把「哪一分是重發」弄錯成隔壁那一分
+    for i, p in enumerate(points):
+        if not p.is_let:
+            continue
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(points) and not points[j].is_let:
+                q = points[j]
+                if q.confidence == "🟢":
+                    q.confidence = "🟡"
+                q.reasons = [r for r in q.reasons if r != "AI 不太確定"]
+                if NEAR_LET not in q.reasons:
+                    q.reasons.insert(0, NEAR_LET)
     kept = [p for p in points if p.keep]
     for a, b in zip(kept, kept[1:]):
         if b.clip_start < a.clip_end:

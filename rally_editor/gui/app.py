@@ -197,8 +197,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         tb = self.addToolBar("工具")
-        for text, fn, key in [("開啟影片…", self.open_video_dialog, "Ctrl+Shift+O"),
-                              ("匯入 AI 時間清單…", lambda: self.import_list_dialog(), "Ctrl+I"),
+        for text, fn, key in [("開啟影片（匯入 AI 時間清單）…", self.open_video_dialog, "Ctrl+I"),
                               ("開啟專案", self.open_project_dialog, "Ctrl+O"),
                               ("儲存", self.save, "Ctrl+S"),
                               ("復原", self.undo, "Ctrl+Z"),
@@ -238,54 +237,52 @@ class MainWindow(QMainWindow):
             self.load(path)
 
     def open_video_dialog(self):
-        """開啟影片 → 標定／單打雙打 → 自動分析或自己標。"""
-        from rally_editor.gui.dialogs import NewProjectDialog
-        from rally_editor.video_info import probe
-        video, _ = QFileDialog.getOpenFileName(self, "開啟比賽影片", "", "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
-        if not video:
-            return
-        project_path = os.path.splitext(video)[0] + "_專案.json"
-        if os.path.isfile(project_path):
-            r = QMessageBox.question(self, "已有專案", "這支影片已經有專案檔，要直接開啟嗎？\n（選「否」會重新建立）")
-            if r == QMessageBox.Yes:
-                self.load(project_path)
-                return
-        info = probe(video)
-        dlg = NewProjectDialog(video, info, self)
-        if not dlg.exec():
-            return
-        if dlg.mode == "import":
-            self.import_list_dialog(video)
-        elif dlg.mode == "manual":
-            from rally_editor.project import Project
-            save_project(Project(os.path.abspath(video), info.duration, []), project_path)
-            self.load(project_path)
-            self.status.setText("手動模式：播放到一分開始時按 N 新增一段，用 I／O 設起點、終點。")
-        else:
-            self.run_analysis(video, dlg.calibration, dlg.max_players, project_path)
+        """開啟影片 → 已有專案就開；沒有就貼上 AI 時間清單（或自己標）。
+
+        固定規則的自動分析不準，已不放在介面上（程式碼保留，命令列仍可用）。"""
+        self.import_list_dialog()
 
     def import_list_dialog(self, video=None):
         """選影片 → 貼上 AI 時間清單 → 建立專案 → 微調。"""
         from rally_editor.gui.dialogs import ImportListDialog
+        from rally_editor.project import Project
         from rally_editor.video_info import probe
         if not video:
-            video, _ = QFileDialog.getOpenFileName(self, "選擇這份時間清單對應的比賽影片", "",
+            video, _ = QFileDialog.getOpenFileName(self, "開啟比賽影片", "",
                                                    "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
         if not video:
             return
-        dlg = ImportListDialog(video, probe(video, check_silence=False).duration, self)
-        if not dlg.exec() or not dlg.project:
-            return
         path = os.path.splitext(video)[0] + "_專案.json"
         if os.path.isfile(path):
-            r = QMessageBox.question(self, "已有專案", "這支影片已經有專案檔，要用新的時間清單取代嗎？\n"
-                                     "（舊的會另存成 _專案_舊.json）")
-            if r != QMessageBox.Yes:
+            box = QMessageBox(QMessageBox.Question, "已有專案", "這支影片已經有專案檔（之前的微調都在裡面）。",
+                              parent=self)
+            open_btn = box.addButton("開啟原本的專案", QMessageBox.AcceptRole)
+            new_btn = box.addButton("重新匯入（舊的另存成 _專案_舊.json）", QMessageBox.DestructiveRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() == open_btn:
+                self.load(path)
                 return
+            if box.clickedButton() != new_btn:
+                return
+        duration = probe(video, check_silence=False).duration
+        dlg = ImportListDialog(video, duration, self)
+        if not dlg.exec():
+            return
+        if dlg.mode == "manual":
+            project = Project(os.path.abspath(video), duration, [])
+        elif dlg.project:
+            project = dlg.project
+        else:
+            return
+        if os.path.isfile(path):
             os.replace(path, os.path.splitext(path)[0] + "_舊.json")
-        save_project(dlg.project, path)
+        save_project(project, path)
         self.load(path)
-        self.status.setText(f"已匯入 {len(dlg.project.points)} 分。逐段確認：Enter 保留、Delete 剪除、← → 微調。")
+        if dlg.mode == "manual":
+            self.status.setText("手動模式：播放到一分開始時按 N 新增一段，用 I／O 設起點、終點。")
+        else:
+            self.status.setText(f"已匯入 {len(project.points)} 分。逐段確認：Enter 保留、Delete 剪除、← → 微調。")
 
     def show_help(self):
         QMessageBox.information(self, "畫面說明", (

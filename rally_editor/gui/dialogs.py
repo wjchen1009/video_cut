@@ -3,9 +3,9 @@
 import os
 
 from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSlider, QTextEdit,
                                QVBoxLayout, QWidget)
 
@@ -338,13 +338,29 @@ class ImportListDialog(QDialog):
         self.resize(820, 620)
         self.video, self.duration = video, duration
         self.project = None
+        self.mode = "import"
         info = QLabel(f"影片：<b>{os.path.basename(video)}</b>（{fmt(duration)}）<br>"
                       "把 AI 的回覆整段貼在下面（多餘的說明文字會自動忽略），按「檢查」。<br>"
                       f"格式：<code>{','.join(FIELDS)}</code>")
         info.setWordWrap(True)
         self.text = QPlainTextEdit()
-        self.text.setPlaceholderText("point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note\n"
-                                     "1,0:04.8,0:08.3,0:08.5,near,high,\n2,0:14.0,0:16.0,,unknown,low,可能是重發")
+        self.text.setPlaceholderText(",".join(FIELDS) + "\n"
+                                     "1,rally,0:04.8,0:08.3,0:09.8,1,1-0,near,high,\n"
+                                     "2,let,0:14.0,0:16.0,,1,1-0,unknown,medium,")
+        settings = QSettings("rally_editor", "TableTennisEditor")
+        try:
+            lead = float(settings.value("import/lead", 1.0))
+        except (TypeError, ValueError):
+            lead = 1.0
+        self.lead = QDoubleSpinBox()
+        self.lead.setRange(0.0, 5.0)
+        self.lead.setSingleStep(0.5)
+        self.lead.setDecimals(1)
+        self.lead.setSuffix(" 秒")
+        self.lead.setValue(lead)
+        self.lead.setToolTip("每一分從「拋球前幾秒」開始。AI 的時間大約有 ±1 秒誤差，"
+                             "常常沒拍到拋球就調大一點（例如 1.5 或 2）。會記住你上次的設定。")
+        self.lead.valueChanged.connect(self._lead_changed)
         self.result = QLabel()
         self.result.setWordWrap(True)
         load = QPushButton("從檔案讀取…")
@@ -356,17 +372,36 @@ class ImportListDialog(QDialog):
         self.ok.clicked.connect(self.accept)
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
+        manual = QPushButton("不匯入，自己標")
+        manual.setToolTip("沒有 AI 時間清單：開一個空專案，自己按 N 新增每一分")
+        manual.clicked.connect(self._manual)
         self.text.textChanged.connect(lambda: self.ok.setEnabled(False))
+        lead_row = QHBoxLayout()
+        lead_row.addWidget(QLabel("每一分從拋球前"))
+        lead_row.addWidget(self.lead)
+        lead_row.addWidget(QLabel("開始（常常沒拍到拋球就調大）"))
+        lead_row.addStretch(1)
         row = QHBoxLayout()
         row.addWidget(load)
+        row.addWidget(manual)
         row.addStretch(1)
         for b in (check, self.ok, cancel):
             row.addWidget(b)
         layout = QVBoxLayout(self)
         layout.addWidget(info)
         layout.addWidget(self.text, 1)
+        layout.addLayout(lead_row)
         layout.addWidget(self.result)
         layout.addLayout(row)
+
+    def _manual(self):
+        self.mode = "manual"
+        self.accept()
+
+    def _lead_changed(self, value):
+        QSettings("rally_editor", "TableTennisEditor").setValue("import/lead", float(value))
+        if self.text.toPlainText().strip():
+            self._check()
 
     def _load_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "選擇時間清單", os.path.dirname(self.video),
@@ -379,11 +414,12 @@ class ImportListDialog(QDialog):
     def _check(self):
         from rally_editor.importer import build_project_from_list, parse_list
         rows, warnings = parse_list(self.text.toPlainText())
-        project, more = build_project_from_list(self.video, self.duration, rows)
+        project, more = build_project_from_list(self.video, self.duration, rows, lead=self.lead.value())
         warnings += more
         n = len(project.points)
         lets = sum(p.is_let for p in project.points)
-        msg = f"<b>讀到 {n} 分</b>" + (f"（其中重發 {lets} 分，依規則刪除）" if lets else "")
+        msg = f"<b>讀到 {n} 分</b>" + (f"（其中重發 {lets} 分，依規則刪除；重發和它前後一分都標成要確認）"
+                                      if lets else "")
         if n:
             msg += f"（{fmt(project.points[0].clip_start)} ～ {fmt(project.points[-1].clip_end)}）"
         if warnings:
