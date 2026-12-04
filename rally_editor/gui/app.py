@@ -14,7 +14,7 @@ import threading
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QShortcut
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QHeaderView,
                                QLabel, QMainWindow, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter,
@@ -131,6 +131,11 @@ class MainWindow(QMainWindow):
         self.player.positionChanged.connect(self._on_position)
         self._pending_resume = None
         self.player.mediaStatusChanged.connect(self._media_status)
+        self.diag = []                # 播放診斷紀錄（說明 → 播放診斷）
+        self._stall = {"pos": -1, "since": 0.0, "stage": 0}
+        self.player.errorOccurred.connect(self._player_error)
+        self.player.mediaStatusChanged.connect(lambda st: self._log(f"媒體狀態 {st.name}"))
+        self.player.playbackStateChanged.connect(lambda st: self._log(f"播放狀態 {st.name} 位置 {self.player.position()}"))
         self._poster_busy = False
         self._watchdog = QTimer(self)
         self._watchdog.timeout.connect(self._frame_watchdog)
@@ -315,6 +320,7 @@ class MainWindow(QMainWindow):
 
         m = bar.addMenu("說明(&H)")
         add(m, "說明與快速鍵", self.show_help, "F1")
+        add(m, "播放診斷…（播放有問題時用）", self.show_diag)
         add(m, "關於", lambda: QMessageBox.information(
             self, "關於", f"桌球對打剪輯 v{__version__}\nhttps://github.com/wjchen1009/video_cut"))
 
@@ -509,6 +515,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _open_editor(self, path, proxy):
+        self._log(f"開啟 {path}　預覽影片 {proxy}（{os.path.getsize(proxy) // 1024 // 1024} MB）")
         self.points = sorted(self.project.points, key=lambda p: p.clip_start)
         self.project.points = self.points
         self.undo_stack, self.redo_stack = [], []
@@ -542,11 +549,79 @@ class MainWindow(QMainWindow):
         self._threads.append(worker)
         worker.start()
 
+    def _log(self, msg):
+        line = time.strftime("%H:%M:%S ") + msg
+        self.diag.append(line)
+        del self.diag[:-400]
+        try:
+            folder = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "rally_editor")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "播放紀錄.txt"), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+    def _player_error(self, error, text):
+        self._log(f"播放器錯誤 {error.name}: {text}")
+        self.status.setText(f"播放器錯誤：{text}（說明 → 播放診斷 可看詳細紀錄）")
+
+    def show_diag(self):
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout
+        import PySide6
+        dev = QMediaDevices.defaultAudioOutput()
+        head = [f"程式 v{__version__}　Qt {PySide6.__version__}",
+                f"影片來源：{self.player.source().toLocalFile()}",
+                f"媒體狀態：{self.player.mediaStatus().name}　播放狀態：{self.player.playbackState().name}"
+                f"　位置：{self.player.position()} ms　長度：{self.player.duration()} ms",
+                f"聲音裝置：{dev.description() if not dev.isNull() else '（沒有）'}"
+                f"　聲音輸出：{'有' if self.player.audioOutput() else '已關閉'}",
+                f"錯誤：{self.player.errorString() or '（無）'}",
+                f"環境：HW={os.environ.get('QT_FFMPEG_DECODING_HW_DEVICE_TYPES')} "
+                f"TEX={os.environ.get('QT_DISABLE_HW_TEXTURES_CONVERSION')}",
+                "─" * 40]
+        d = QDialog(self)
+        d.setWindowTitle("播放診斷（全選複製貼給 Claude）")
+        d.resize(900, 600)
+        t = QPlainTextEdit("\n".join(head + self.diag[-200:]))
+        t.setReadOnly(True)
+        lay = QVBoxLayout(d)
+        lay.addWidget(t)
+        d.exec()
+
     def _frame_watchdog(self):
-        """播放中卻收不到畫面（例如 Windows 上直接播 4K HDR 原影片）：改用截圖一張張補上，至少看得到畫面。"""
-        if (self.project and self.player.playbackState() == QMediaPlayer.PlayingState
-                and time.monotonic() - self.view.frame_time > 1.0 and not self._poster_busy):
+        """播放中卻收不到畫面：用截圖補畫面；播放中位置完全不動：自動重試（重新載入 → 關掉聲音）。"""
+        if not self.project:
+            return
+        playing = self.player.playbackState() == QMediaPlayer.PlayingState
+        if (playing and time.monotonic() - self.view.frame_time > 1.0 and not self._poster_busy):
             self._show_poster(self.player.position() / 1000, force=True)
+        pos = self.player.position()
+        st = self._stall
+        if not playing or pos != st["pos"]:
+            if playing and st["pos"] >= 0 and pos != st["pos"] and int(time.monotonic()) % 3 == 0:
+                self._log(f"播放中 位置 {pos}")
+            st["pos"], st["since"] = pos, time.monotonic()
+            return
+        if time.monotonic() - st["since"] < 2.0 or self._pending_resume:
+            return
+        st["stage"] += 1
+        st["since"] = time.monotonic()
+        self._log(f"播放卡住（位置 {pos} 超過 2 秒沒動），自動處理第 {st['stage']} 次")
+        source = self.player.source()
+        if st["stage"] == 1:
+            self.status.setText("播放卡住了，正在重新載入影片…")
+        elif st["stage"] == 2:
+            self.player.setAudioOutput(None)
+            self.status.setText("播放還是卡住：已改成「不出聲」播放（聲音裝置可能有問題）。")
+            self._log("已關閉聲音輸出")
+        else:
+            self.player.pause()
+            self.status.setText("播放一直卡住，自動處理無效。請按「說明 → 播放診斷」，全選複製貼給 Claude。")
+            st["stage"] = 0
+            return
+        self._pending_resume = (pos, True, self.stop_at)
+        self.player.setSource(QUrl())
+        self.player.setSource(source)
 
     def _show_poster(self, t, force=False):
         """切換段落時先顯示該時間的畫面（播放器還沒畫出來之前不會是黑的）。"""
