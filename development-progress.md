@@ -253,3 +253,6 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - 無螢幕測試：標定畫面截圖正確（亂序四角自動排序）；從視窗跑 IMG_0453 完整分析 → 找到 5 分、自動載入。
 - 打包：`packaging/launcher.py`（雙擊開視窗；`--cli ...` 跑指令版，輸出寫到 RALLY_LOG；自動設定 FFMPEG_DIR／RALLY_MODEL_DIR；Windows 上呼叫 ffmpeg 不閃命令視窗）、`packaging/使用說明.txt`、`.github/workflows/windows-build.yml`（windows-latest、Python 3.12、PyInstaller onedir `TableTennisEditor`、BtbN ffmpeg GPL 版、內附 efficientdet_lite2＋pose_full 模型、Windows 實測、上傳 artifact `TableTennisEditor_Windows`）。
 - 注意：這個環境的 gh 不能用 Actions API（403），只能用 `gh api repos/wjchen1009/video_cut/commits/<sha>/check-runs` 看結果；下載試用版要使用者自己到 GitHub 的 Actions 頁面。ffmpeg GPL 版附帶 libx264／libx265，自用沒問題，若要對外發佈需再檢查授權。
+- Windows 打包：第 1 次失敗（約 1 分鐘，從 API 看不到細節；推測是 Windows 主控台 cp1252 印中文失敗，例如下載模型時的訊息）。加了 `packaging/ci_run.py`（失敗時把最後 40 行輸出寫成 GitHub 註記，可用 `gh api repos/wjchen1009/video_cut/check-runs/<id>/annotations` 讀）、`packaging/smoke_test.py`，並設定 PYTHONUTF8=1 → 第 2 次成功（3 分 40 秒，含 Windows 實測：info、cut、calib、rallies、開啟視窗截圖）。
+- 試用版下載：GitHub → Actions → 「Windows 試用版」最新一次執行 → Artifacts → `TableTennisEditor_Windows`（另有 `windows-smoke-test` 實測紀錄與視窗截圖）。保留 30 天；之後 push 修改程式會自動重打。
+- **下一步：等使用者在自己的 Windows 電腦上試用並回報**（播放是否順、按鍵是否好用、分析速度、哪裡不懂）。
