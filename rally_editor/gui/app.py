@@ -101,6 +101,7 @@ class MainWindow(QMainWindow):
         self.undo_stack = []
         self.redo_stack = []
         self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
+        self._stop_from, self._stop_armed = 0.0, False
         self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
         self._threads = []
 
@@ -585,9 +586,14 @@ class MainWindow(QMainWindow):
         if self.quick_end_jump is not None and t >= self.quick_end_jump[0]:
             jump_to, self.quick_end_jump = self.quick_end_jump[1], None
             self.seek(jump_to)
-        elif self.stop_at is not None and t >= self.stop_at:
-            self.player.pause()
-            self.stop_at = None
+        elif self.stop_at is not None:
+            # 剛跳轉時播放器可能先回報「跳轉前」的舊位置；要先看到段落內的位置才開始檢查，否則會一按播放就停
+            if not self._stop_armed:
+                if self._stop_from - 0.5 <= t < self.stop_at - 0.05:
+                    self._stop_armed = True
+            elif t >= self.stop_at:
+                self.player.pause()
+                self.stop_at = None
 
     def jump(self, direction):
         """播放位置往前（1）或往後（−1）跳「跳轉秒數」；不改變起訖點。"""
@@ -603,15 +609,28 @@ class MainWindow(QMainWindow):
     def toggle_play(self):
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
-        else:
-            self.player.play()
+            return
+        if self.current >= 0:   # 停在這一段結尾（或之後）時，空白鍵從這一段開頭重播
+            p = self.points[self.current]
+            t = self.player.position() / 1000
+            if t >= p.clip_end - 0.1 and t <= p.clip_end + 0.5:
+                self._play_range(p.clip_start, p.clip_end)
+                return
+        self.stop_at = None
+        self.player.play()
+
+    def _play_range(self, start, end):
+        self.stop_at = end
+        self._stop_from = start
+        self._stop_armed = False
+        self.seek(start)
+        self.player.play()
+        self.status.setText(f"播放 {fmt(start)} ～ {fmt(end)}（空白鍵暫停）")
 
     def play_segment(self):
         if self.current >= 0:
             p = self.points[self.current]
-            self.seek(p.clip_start)
-            self.stop_at = p.clip_end
-            self.player.play()
+            self._play_range(p.clip_start, p.clip_end)
 
     def quick_check(self):
         """開頭 2 秒 → 跳到結尾前 2 秒 → 播到結尾停（規格第 6 節）。"""
@@ -619,9 +638,7 @@ class MainWindow(QMainWindow):
             p = self.points[self.current]
             if p.clip_end - p.clip_start > 5:
                 self.quick_end_jump = (p.clip_start + 2, p.clip_end - 2)
-            self.seek(p.clip_start)
-            self.stop_at = p.clip_end
-            self.player.play()
+            self._play_range(p.clip_start, p.clip_end)
 
     # ---- 編輯 ----
     def nudge(self, edge, delta):
