@@ -29,6 +29,19 @@ STEP, BIG_STEP = 0.25, 1.0
 JUMP_CHOICES = [1, 3, 5, 10]   # 播放位置一次跳幾秒
 
 
+def _looks_broken(img: QImage) -> bool:
+    """解碼失敗的畫面常是整片綠色（YUV 全是 0）。抽 9 個點，全部是「紅藍 ≈ 0、綠 > 0」就當壞掉。"""
+    w, h = img.width(), img.height()
+    if w < 3 or h < 3:
+        return True
+    for fx in (0.2, 0.5, 0.8):
+        for fy in (0.2, 0.5, 0.8):
+            c = img.pixelColor(int(w * fx), int(h * fy))
+            if not (c.red() < 8 and c.blue() < 8 and c.green() > 40):
+                return False
+    return True
+
+
 class VideoView(QWidget):
     """預覽畫面：自己畫影像（方便疊上文字），比例不變、置中。"""
 
@@ -37,15 +50,18 @@ class VideoView(QWidget):
         self.sink = QVideoSink(self)
         self.sink.videoFrameChanged.connect(self._frame)
         self.image = QImage()
+        self.frame_time = 0.0       # 最後一次收到「正常」畫面的時間
         self.overlay = ""
         self.overlay_color = QColor(60, 60, 60)
         self.setMinimumSize(640, 360)
 
     def _frame(self, frame):
         img = frame.toImage()
-        if not img.isNull():
-            self.image = img
-            self.update()
+        if img.isNull() or _looks_broken(img):
+            return   # 轉不出來或整片綠色：不畫，交給截圖補畫面
+        self.image = img
+        self.frame_time = time.monotonic()
+        self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -114,8 +130,6 @@ class MainWindow(QMainWindow):
         self.player.positionChanged.connect(self._on_position)
         self._pending_resume = None
         self.player.mediaStatusChanged.connect(self._media_status)
-        self._last_frame = 0.0
-        self.view.sink.videoFrameChanged.connect(lambda _f: setattr(self, "_last_frame", time.monotonic()))
         self._poster_busy = False
         self._watchdog = QTimer(self)
         self._watchdog.timeout.connect(self._frame_watchdog)
@@ -479,7 +493,7 @@ class MainWindow(QMainWindow):
     def _frame_watchdog(self):
         """播放中卻收不到畫面（例如 Windows 上直接播 4K HDR 原影片）：改用截圖一張張補上，至少看得到畫面。"""
         if (self.project and self.player.playbackState() == QMediaPlayer.PlayingState
-                and time.monotonic() - self._last_frame > 1.0 and not self._poster_busy):
+                and time.monotonic() - self.view.frame_time > 1.0 and not self._poster_busy):
             self._show_poster(self.player.position() / 1000, force=True)
             if self.proxy_pct is not None:
                 self.status.setText(f"預覽用影片還在產生（{self.proxy_pct:.0f}%），現在播放畫面會一頓一頓；"
@@ -832,13 +846,17 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # 影片畫面一律轉成一般記憶體中的影像（硬體解碼的畫面在某些 Windows 顯示卡上轉不出來，畫面會不動）
     os.environ.setdefault("QT_DISABLE_HW_TEXTURES_CONVERSION", "1")
+    # 不用顯示卡解碼：使用者的 Windows 顯示卡解出來的畫面是綠色／不動（聲音正常）。
+    # 播放的是 720p 預覽影片，用 CPU 解碼很輕鬆。"none" 不是有效的裝置名稱 → 硬體解碼清單為空。
+    os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "none")
     app = QApplication(sys.argv[:1])
     win = MainWindow(argv[0] if argv else None)
     win.show()
     playtest = os.environ.get("RALLY_GUI_PLAYTEST")
     if playtest:   # 自動測試：按「播放這段」，檢查畫面真的有在動，結果寫到檔案
         frames = []
-        win.view.sink.videoFrameChanged.connect(lambda f: frames.append(not f.toImage().isNull()))
+        win.view.sink.videoFrameChanged.connect(
+            lambda f: frames.append(not f.toImage().isNull() and not _looks_broken(f.toImage())))
 
         def start():
             frames.clear()
