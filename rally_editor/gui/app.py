@@ -2,7 +2,8 @@
 
 鍵盤：空白 播放／暫停｜Enter 保留並跳下一段｜Delete 剪除並跳下一段｜← → 移動起點或終點 0.25 秒
 （Shift 1 秒）｜Tab 切換起點／終點｜I／O 把起點／終點設在目前位置｜N 在目前位置新增一段｜
-PageUp／PageDown 上／下一段｜Q 快速檢查（開頭、結尾各 2 秒）｜Ctrl+Z 復原｜Ctrl+S 儲存｜Ctrl+E 輸出
+PageUp／PageDown 上／下一段｜Q 快速檢查（開頭、結尾各 2 秒）｜Ctrl+Z 復原｜Ctrl+S 儲存｜Ctrl+E 輸出｜
+J／L（或 Ctrl+← →）往回／往前跳「跳轉秒數」｜1、3、5、0 鍵把跳轉秒數設成 1、3、5、10 秒
 """
 
 import copy
@@ -13,7 +14,8 @@ import threading
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
+                               QHeaderView,
                                QLabel, QMainWindow, QMessageBox, QProgressDialog, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
@@ -22,6 +24,7 @@ from rally_editor.gui.timeline import COLORS, DetailTimeline, OverviewTimeline, 
 from rally_editor.project import ProjectPoint, export_project, load_project, save_project
 
 STEP, BIG_STEP = 0.25, 1.0
+JUMP_CHOICES = [1, 3, 5, 10]   # 播放位置一次跳幾秒
 
 
 class VideoView(QWidget):
@@ -130,24 +133,36 @@ class MainWindow(QMainWindow):
             b.setFocusPolicy(Qt.NoFocus)
             return b
 
-        controls = QHBoxLayout()
-        for w in [button("◀ 上一段", lambda: self.step_segment(-1), "PageUp"),
+        self.jump_box = QComboBox()
+        self.jump_box.addItems([f"跳 {n} 秒" for n in JUMP_CHOICES])
+        self.jump_box.setCurrentIndex(2)
+        self.jump_box.setToolTip("播放位置一次往前／往後跳幾秒（快速鍵 1、3、5、0）")
+        self.jump_box.setFocusPolicy(Qt.NoFocus)
+
+        nav = QHBoxLayout()     # 播放與跳轉
+        for w in [button("⏪ 往回", lambda: self.jump(-1), "J 或 Ctrl+←：往回跳"),
+                  self.jump_box,
+                  button("往前 ⏩", lambda: self.jump(1), "L 或 Ctrl+→：往前跳"),
+                  button("◀ 上一段", lambda: self.step_segment(-1), "PageUp"),
                   button("▶ 播放這段", self.play_segment, "空白鍵 播放／暫停"),
                   button("快速檢查", self.quick_check, "Q：開頭、結尾各 2 秒"),
-                  button("起點 −", lambda: self.nudge("start", -STEP), "選起點後按 ←"),
+                  button("下一段 ▶", lambda: self.step_segment(1), "PageDown")]:
+            nav.addWidget(w)
+        edit = QHBoxLayout()    # 編輯
+        for w in [button("起點 −", lambda: self.nudge("start", -STEP), "選起點後按 ←"),
                   button("起點 +", lambda: self.nudge("start", STEP)),
                   button("終點 −", lambda: self.nudge("end", -STEP)),
                   button("終點 +", lambda: self.nudge("end", STEP), "選終點後按 →"),
                   button("✔ 保留", lambda: self.decide(True), "Enter"),
                   button("✘ 剪除", lambda: self.decide(False), "Delete"),
-                  button("＋ 新增一段", self.add_segment, "N：在目前位置新增"),
-                  button("下一段 ▶", lambda: self.step_segment(1), "PageDown")]:
-            controls.addWidget(w)
+                  button("＋ 新增一段", self.add_segment, "N：在目前位置新增")]:
+            edit.addWidget(w)
         self.status = QLabel()
 
         left = QVBoxLayout()
         left.addWidget(self.view, 1)
-        left.addLayout(controls)
+        left.addLayout(nav)
+        left.addLayout(edit)
         left.addWidget(self.detail)
         left.addWidget(self.status)
         right = QVBoxLayout()
@@ -192,6 +207,12 @@ class MainWindow(QMainWindow):
                 Qt.Key_Right: lambda: self.nudge(self.detail.active_edge, STEP)}
         for key, fn in keys.items():
             QShortcut(QKeySequence(key), self, activated=fn)
+        QShortcut(QKeySequence(Qt.Key_J), self, activated=lambda: self.jump(-1))
+        QShortcut(QKeySequence(Qt.Key_L), self, activated=lambda: self.jump(1))
+        QShortcut(QKeySequence(Qt.CTRL | Qt.Key_Left), self, activated=lambda: self.jump(-1))
+        QShortcut(QKeySequence(Qt.CTRL | Qt.Key_Right), self, activated=lambda: self.jump(1))
+        for key, idx in ((Qt.Key_1, 0), (Qt.Key_3, 1), (Qt.Key_5, 2), (Qt.Key_0, 3)):
+            QShortcut(QKeySequence(key), self, activated=lambda i=idx: self.jump_box.setCurrentIndex(i))
         QShortcut(QKeySequence(Qt.SHIFT | Qt.Key_Left), self, activated=lambda: self.nudge(self.detail.active_edge, -BIG_STEP))
         QShortcut(QKeySequence(Qt.SHIFT | Qt.Key_Right), self, activated=lambda: self.nudge(self.detail.active_edge, BIG_STEP))
 
@@ -347,6 +368,17 @@ class MainWindow(QMainWindow):
         elif self.stop_at is not None and t >= self.stop_at:
             self.player.pause()
             self.stop_at = None
+
+    def jump(self, direction):
+        """播放位置往前（1）或往後（−1）跳「跳轉秒數」；不改變起訖點。"""
+        if not self.project:
+            return
+        seconds = JUMP_CHOICES[self.jump_box.currentIndex()]
+        t = min(max(0.0, self.player.position() / 1000 + direction * seconds), self.project.duration)
+        self.stop_at = None
+        self.seek(t)
+        if self.player.playbackState() != QMediaPlayer.PlayingState:
+            self._show_poster(t)
 
     def toggle_play(self):
         if self.player.playbackState() == QMediaPlayer.PlayingState:
