@@ -96,7 +96,7 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
         start = 0.0 if toss is None else max(0.0, toss - lead)
         case = "A" if event is not None and event >= last - 0.5 else "B"
         end = min(duration, (event + tail_a) if case == "A" else (last + tail_b))
-        reasons = ["AI 判斷"]
+        reasons = []   # 只放需要使用者注意的事；有把握又沒備註的分就是空的
         if toss is None:
             reasons.append("影片開頭就在對打")
         if event is not None and case == "B":
@@ -106,7 +106,7 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
             continue
         conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
         if conf != "🟢":
-            reasons.append(f"AI 信心：{r['confidence'] or '未填'}")
+            reasons.append("AI 沒把握" if conf == "🔴" else "AI 不太確定")
         if r["note"]:
             reasons.append(r["note"])
         points.append(ProjectPoint(clip_start=round(start, 3), clip_end=round(end, 3),
