@@ -256,3 +256,11 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - Windows 打包：第 1 次失敗（約 1 分鐘，從 API 看不到細節；推測是 Windows 主控台 cp1252 印中文失敗，例如下載模型時的訊息）。加了 `packaging/ci_run.py`（失敗時把最後 40 行輸出寫成 GitHub 註記，可用 `gh api repos/wjchen1009/video_cut/check-runs/<id>/annotations` 讀）、`packaging/smoke_test.py`，並設定 PYTHONUTF8=1 → 第 2 次成功（3 分 40 秒，含 Windows 實測：info、cut、calib、rallies、開啟視窗截圖）。
 - 試用版下載：GitHub → Actions → 「Windows 試用版」最新一次執行 → Artifacts → `TableTennisEditor_Windows`（另有 `windows-smoke-test` 實測紀錄與視窗截圖）。保留 30 天；之後 push 修改程式會自動重打。
 - **下一步：等使用者在自己的 Windows 電腦上試用並回報**（播放是否順、按鍵是否好用、分析速度、哪裡不懂）。
+
+### v0.18.0：改用「其他 AI 判斷 → 匯入 → 人工微調」
+- 使用者在 Windows 實測自動分析 IMG_7786：只有 7 段（雲端版 68 段），看不懂結果。推測原因：使用者自己標定時沒畫選手區域（側面角度靠球桌座標換算會把選手排除），另第 1 段的判斷理由時間（81.8 秒）和剪輯範圍（0～2.7 秒）對不上，**尚未查明**（需要使用者的專案檔／標定檔）。
+- 使用者決定：寫死的規則太不準，改成讓其他能看影片的 AI（例如 Gemini，可讀 Google 雲端硬碟影片）判斷每一分，輸出固定格式，貼給 Claude 檢查後匯入 Windows 程式微調。
+- `docs/AI判斷提示詞.md`：提示詞（主球桌、什麼算一分、拋球／最後一拍／裁判或計分板時間、winner near/far、confidence high/medium/low、只輸出 CSV）。
+- `rally_editor/importer.py`：`parse_list()`（寬鬆：忽略說明文字與 ```、欄位名稱中英別名、時間 1:23.4／83.4／01:23／0:01:23.4、看不懂的行列警告）、`build_project_from_list()`（開始 = 拋球 − 1 或 0；結束 = 事件 + 1.5（情況 A，事件不早於最後一拍 0.5 秒）或最後一拍 + 1；不合理的分略過；重疊警告）。指令 `import`；視窗「匯入 AI 時間清單…」（ImportListDialog）。
+- 視窗：「說明」（F1）、找不到影片時重新指定、清單欄寬。Windows 實測加入 import。
+- **下一步**：使用者用其他 AI 判斷 IMG_7786，把回覆貼給 Claude 檢查（可用 `import` 指令＋暫存資料夾的 IMG_7786 驗證時間是否合理，必要時抽看畫面），再匯入 Windows 程式。

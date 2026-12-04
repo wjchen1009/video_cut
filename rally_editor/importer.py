@@ -1,0 +1,122 @@
+"""匯入其他 AI（或人工）判斷的時間清單，建立專案，再到視窗介面微調。
+
+格式（CSV，第一行是欄位名稱；AI 回覆裡的其他文字、``` 符號會自動忽略）：
+    point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note
+    1,0:04.8,0:08.3,0:08.5,near,high,
+    2,0:14.0,0:16.0,,unknown,low,可能是重發
+時間可寫 1:23.4、01:23、83.4、0:01:23.4；空白 = 不知道。
+serve_toss 空白表示影片開頭就在對打。
+
+剪輯範圍由程式依剪輯規則換算（和自動判斷一致）：
+    開始 = 拋球 − 1 秒（影片開頭就在對打 = 0）
+    結束 = 裁判／計分板時間 + 1.5 秒（情況 A）；沒有就 最後一拍 + 1 秒（情況 B）
+"""
+
+import csv
+import io
+import os
+import re
+from datetime import datetime
+
+from rally_editor.project import Project, ProjectPoint
+from rally_editor.timecodes import UNKNOWN
+
+FIELDS = ["point", "serve_toss", "last_hit", "umpire_or_scoreboard", "winner", "confidence", "note"]
+ALIASES = {
+    "point": ["point", "no", "#", "分", "編號", "第幾分"],
+    "serve_toss": ["serve_toss", "toss", "serve", "start", "拋球", "發球", "開始"],
+    "last_hit": ["last_hit", "lasthit", "end", "最後一拍", "結束"],
+    "umpire_or_scoreboard": ["umpire_or_scoreboard", "umpire", "scoreboard", "裁判", "計分板", "裁判／計分板"],
+    "winner": ["winner", "得分", "得分方"],
+    "confidence": ["confidence", "信心", "把握"],
+    "note": ["note", "notes", "備註", "說明"],
+}
+CONFIDENCE = {"high": "🟢", "高": "🟢", "medium": "🟡", "mid": "🟡", "中": "🟡", "low": "🔴", "低": "🔴"}
+WINNER = {"near": "近端", "far": "遠端", "left": "左方", "right": "右方", "unknown": UNKNOWN, "": UNKNOWN}
+
+
+def parse_time(text: str) -> float | None:
+    """1:23.4、01:23、83.4、0:01:23.4 → 秒數；空白或 - → None。"""
+    t = (text or "").strip().replace("：", ":").replace("，", ".")
+    if t in ("", "-", "—", "na", "n/a", "none", "null", "unknown", "無"):
+        return None
+    if not re.fullmatch(r"\d+(:\d+){0,2}(\.\d+)?", t):
+        raise ValueError(f"看不懂的時間：{text}")
+    seconds = 0.0
+    for part in t.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def _header_map(row: list[str]) -> dict[str, int] | None:
+    found = {}
+    for i, name in enumerate(row):
+        key = name.strip().lower().replace(" ", "_")
+        for field, names in ALIASES.items():
+            if key in [n.lower() for n in names] and field not in found:
+                found[field] = i
+    return found if {"last_hit"} <= set(found) else None
+
+
+def parse_list(text: str) -> tuple[list[dict], list[str]]:
+    """回傳（每一分的資料, 警告訊息）。找不到欄位名稱時，依 FIELDS 的順序讀。"""
+    lines = [l for l in text.replace("\r", "").split("\n") if l.strip() and not l.strip().startswith("```")]
+    rows, warnings, header = [], [], None
+    for lineno, line in enumerate(lines, 1):
+        if "," not in line:
+            continue  # AI 的說明文字
+        cells = next(csv.reader(io.StringIO(line)))
+        if header is None:
+            h = _header_map(cells)
+            if h:
+                header = h
+                continue
+            header = {f: i for i, f in enumerate(FIELDS)}
+        get = lambda f: cells[header[f]].strip() if f in header and header[f] < len(cells) else ""
+        try:
+            row = {"toss": parse_time(get("serve_toss")), "last_hit": parse_time(get("last_hit")),
+                   "event": parse_time(get("umpire_or_scoreboard")), "winner": get("winner"),
+                   "confidence": get("confidence"), "note": get("note"), "label": get("point")}
+        except ValueError as e:
+            warnings.append(f"第 {lineno} 行略過：{e}")
+            continue
+        if row["last_hit"] is None:
+            warnings.append(f"第 {lineno} 行略過：沒有最後一拍時間")
+            continue
+        rows.append(row)
+    return rows, warnings
+
+
+def build_project_from_list(video: str, duration: float, rows: list[dict], lead: float = 1.0,
+                            tail_b: float = 1.0, tail_a: float = 1.5) -> tuple[Project, list[str]]:
+    """依剪輯規則換算剪輯範圍，建立專案。回傳（專案, 警告訊息）。"""
+    warnings, points = [], []
+    for i, r in enumerate(sorted(rows, key=lambda r: r["toss"] if r["toss"] is not None else 0.0), 1):
+        toss, last, event = r["toss"], r["last_hit"], r["event"]
+        start = 0.0 if toss is None else max(0.0, toss - lead)
+        case = "A" if event is not None and event >= last - 0.5 else "B"
+        end = min(duration, (event + tail_a) if case == "A" else (last + tail_b))
+        reasons = ["AI 判斷"]
+        if toss is None:
+            reasons.append("影片開頭就在對打")
+        if event is not None and case == "B":
+            reasons.append("裁判／計分板時間比最後一拍早，改用情況 B")
+        if end <= start or last > duration + 1 or (toss is not None and toss > last):
+            warnings.append(f"第 {r['label'] or i} 分的時間不合理（拋球 {toss}、最後一拍 {last}），已略過")
+            continue
+        conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
+        if conf != "🟢":
+            reasons.append(f"AI 信心：{r['confidence'] or '未填'}")
+        if r["note"]:
+            reasons.append(r["note"])
+        points.append(ProjectPoint(clip_start=round(start, 3), clip_end=round(end, 3),
+                                   toss=round(toss if toss is not None else 0.0, 3), last_hit=round(last, 3),
+                                   toss_source="AI", last_hit_source="AI", end_case=case, confidence=conf,
+                                   reasons=reasons, winner=WINNER.get(r["winner"].strip().lower(), r["winner"] or UNKNOWN),
+                                   note=r["note"]))
+    for a, b in zip(points, points[1:]):
+        if b.clip_start < a.clip_end:
+            warnings.append(f"{a.clip_start:.1f} 秒和 {b.clip_start:.1f} 秒開始的兩分剪輯範圍重疊，輸出時會合併成一段")
+    project = Project(os.path.abspath(video), duration, points, "", {"source": "AI 時間清單"},
+                      datetime.now().isoformat(timespec="seconds"))
+    return project, warnings

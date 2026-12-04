@@ -5,8 +5,9 @@ import os
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
-                               QPushButton, QRadioButton, QSlider, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSlider, QTextEdit,
+                               QVBoxLayout, QWidget)
 
 from rally_editor.calibration import Box, create_calibration, extract_frame, order_corners
 from rally_editor.gui.timeline import fmt
@@ -319,3 +320,67 @@ class AnalysisDialog(QDialog):
 
     def add_log(self, text):
         self.log.append(text)
+
+
+class ImportListDialog(QDialog):
+    """貼上其他 AI 判斷的時間清單（CSV），檢查後建立專案。"""
+
+    def __init__(self, video: str, duration: float, parent=None):
+        super().__init__(parent)
+        from rally_editor.importer import FIELDS
+        self.setWindowTitle("匯入 AI 時間清單")
+        self.resize(820, 620)
+        self.video, self.duration = video, duration
+        self.project = None
+        info = QLabel(f"影片：<b>{os.path.basename(video)}</b>（{fmt(duration)}）<br>"
+                      "把 AI 的回覆整段貼在下面（多餘的說明文字會自動忽略），按「檢查」。<br>"
+                      f"格式：<code>{','.join(FIELDS)}</code>")
+        info.setWordWrap(True)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note\n"
+                                     "1,0:04.8,0:08.3,0:08.5,near,high,\n2,0:14.0,0:16.0,,unknown,low,可能是重發")
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        load = QPushButton("從檔案讀取…")
+        load.clicked.connect(self._load_file)
+        check = QPushButton("檢查")
+        check.clicked.connect(self._check)
+        self.ok = QPushButton("建立專案並開始微調")
+        self.ok.setEnabled(False)
+        self.ok.clicked.connect(self.accept)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        self.text.textChanged.connect(lambda: self.ok.setEnabled(False))
+        row = QHBoxLayout()
+        row.addWidget(load)
+        row.addStretch(1)
+        for b in (check, self.ok, cancel):
+            row.addWidget(b)
+        layout = QVBoxLayout(self)
+        layout.addWidget(info)
+        layout.addWidget(self.text, 1)
+        layout.addWidget(self.result)
+        layout.addLayout(row)
+
+    def _load_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇時間清單", os.path.dirname(self.video),
+                                              "文字檔 (*.csv *.txt);;所有檔案 (*)")
+        if path:
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
+                self.text.setPlainText(f.read())
+            self._check()
+
+    def _check(self):
+        from rally_editor.importer import build_project_from_list, parse_list
+        rows, warnings = parse_list(self.text.toPlainText())
+        project, more = build_project_from_list(self.video, self.duration, rows)
+        warnings += more
+        n = len(project.points)
+        msg = f"<b>讀到 {n} 分</b>"
+        if n:
+            msg += f"（{fmt(project.points[0].clip_start)} ～ {fmt(project.points[-1].clip_end)}）"
+        if warnings:
+            msg += "<br>⚠ " + "<br>⚠ ".join(warnings[:12]) + ("<br>…" if len(warnings) > 12 else "")
+        self.result.setText(msg)
+        self.project = project if n else None
+        self.ok.setEnabled(n > 0)

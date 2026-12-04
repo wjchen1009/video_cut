@@ -17,7 +17,11 @@ def main() -> int:
     subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                     "testsrc2=size=1280x720:rate=30:duration=12", "-f", "lavfi", "-i", "sine=frequency=1000:duration=12",
                     "-c:v", "libx264", "-c:a", "aac", "-shortest", "smoke/test.mp4"], check=True)
+    with open("smoke/ai_list.csv", "w", encoding="utf-8") as f:
+        f.write("point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note\n"
+                "1,,0:02.5,,near,high,\n2,0:05.0,0:08.0,0:09.0,far,low,測試\n")
     steps = [("version", ["--version"]),
+             ("import", ["import", "smoke/test.mp4", "smoke/ai_list.csv", "-o", "smoke/ai_project.json"]),
              ("info", ["info", "smoke/test.mp4"]),
              ("cut", ["cut", "smoke/test.mp4", "-o", "smoke/cut.mp4", "-s", "1-3,5-7", "--preset", "ultrafast"]),
              ("calib", ["calib", "smoke/test.mp4", "-t", "2", "-o", "smoke/test_calib.json",

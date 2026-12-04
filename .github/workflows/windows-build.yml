@@ -54,6 +54,7 @@ jobs:
           Copy-Item -Recurse build_extra/models dist/TableTennisEditor/models
           Copy-Item README.md, CHANGELOG.md dist/TableTennisEditor/
           Copy-Item packaging/使用說明.txt dist/TableTennisEditor/
+          Copy-Item docs/AI判斷提示詞.md dist/TableTennisEditor/
 
       - name: 在 Windows 上實測
         run: python packaging/smoke_test.py dist/TableTennisEditor

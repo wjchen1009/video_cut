@@ -107,6 +107,12 @@ python -m rally_editor gui 專案.json
 | Q | 快速檢查（開頭、結尾各 2 秒） |
 | Ctrl+Z／Ctrl+S／Ctrl+E | 復原／儲存／合併輸出 |
 
+### 匯入其他 AI 的判斷（建議流程）
+寫死的規則很難應付所有拍攝情況，所以也可以讓能看影片的 AI（例如 Gemini）判斷每一分的時間，再匯入微調：
+1. 提示詞與格式：`docs/AI判斷提示詞.md`（固定 CSV：`point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note`）。
+2. 視窗介面「匯入 AI 時間清單…」貼上回覆；或指令 `python -m rally_editor import 影片 清單.csv`。
+3. 程式依剪輯規則換算剪輯範圍（拋球前 1 秒～裁判／計分板後 1.5 秒或最後一拍後 1 秒），AI 的 high／medium／low 對應 🟢🟡🔴。
+
 ### 檢查用影片
 ```
 python -m rally_editor review 專案.json -o 檢查用.mp4
@@ -143,6 +149,8 @@ rally_editor/        程式本體
   events.py          裁判／計分板動作偵測（情況 A）
   judge.py           實驗：證據加分＋前後文判斷
   review.py          檢查用影片
+  importer.py        匯入 AI／人工時間清單
+  pipeline.py        完整自動分析流程（指令與視窗共用）
   gui/               視窗介面（app.py 主視窗、timeline.py 時間軸、media.py 預覽用影片與波形）
 docs/                介面截圖
 reference/           測試影片的參考答案（JSON）；results/ 是第 1 階段驗收的評估報告

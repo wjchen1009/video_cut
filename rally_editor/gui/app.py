@@ -119,8 +119,11 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        for col, width in enumerate([40, 70, 70, 58, 46, 60]):
+            self.table.setColumnWidth(col, width)
+        header.setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._table_selected)
         self.table.setFocusPolicy(Qt.NoFocus)
         self.reasons = QTextEdit()
@@ -194,10 +197,12 @@ class MainWindow(QMainWindow):
 
         tb = self.addToolBar("工具")
         for text, fn, key in [("開啟影片…", self.open_video_dialog, "Ctrl+Shift+O"),
+                              ("匯入 AI 時間清單…", self.import_list_dialog, "Ctrl+I"),
                               ("開啟專案", self.open_project_dialog, "Ctrl+O"),
                               ("儲存", self.save, "Ctrl+S"),
                               ("復原", self.undo, "Ctrl+Z"),
-                              ("合併輸出…", self.export, "Ctrl+E")]:
+                              ("合併輸出…", self.export, "Ctrl+E"),
+                              ("說明", self.show_help, "F1")]:
             a = QAction(text, self)
             a.setShortcut(QKeySequence(key))
             a.triggered.connect(fn)
@@ -256,6 +261,44 @@ class MainWindow(QMainWindow):
         else:
             self.run_analysis(video, dlg.calibration, dlg.max_players, project_path)
 
+    def import_list_dialog(self):
+        """選影片 → 貼上 AI 時間清單 → 建立專案 → 微調。"""
+        from rally_editor.gui.dialogs import ImportListDialog
+        from rally_editor.video_info import probe
+        video, _ = QFileDialog.getOpenFileName(self, "選擇這份時間清單對應的比賽影片", "",
+                                               "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
+        if not video:
+            return
+        dlg = ImportListDialog(video, probe(video, check_silence=False).duration, self)
+        if not dlg.exec() or not dlg.project:
+            return
+        path = os.path.splitext(video)[0] + "_專案.json"
+        if os.path.isfile(path):
+            r = QMessageBox.question(self, "已有專案", "這支影片已經有專案檔，要用新的時間清單取代嗎？\n"
+                                     "（舊的會另存成 _專案_舊.json）")
+            if r != QMessageBox.Yes:
+                return
+            os.replace(path, os.path.splitext(path)[0] + "_舊.json")
+        save_project(dlg.project, path)
+        self.load(path)
+        self.status.setText(f"已匯入 {len(dlg.project.points)} 分。逐段確認：Enter 保留、Delete 剪除、← → 微調。")
+
+    def show_help(self):
+        QMessageBox.information(self, "畫面說明", (
+            "【這是什麼】程式（或 AI）認為「在打球」的段落，請你逐段確認。\n\n"
+            "【左上角色塊】目前第幾段、從幾秒到幾秒、信心、你的決定。\n"
+            "【右邊清單】每一列是一段；最後一欄是你的決定（保留／剪除）。\n"
+            "【信心】🟢 有把握　🟡 不太確定　🔴 可能判斷錯（優先檢查）。\n"
+            "【下方波形】目前這段放大：咖啡色＝要保留的範圍，兩條白線＝起點／終點（可拖曳），紅線＝播放位置。\n"
+            "【最底下整條】整場總覽，色塊是各段，灰色＝已剪除，點一下跳過去。\n\n"
+            "【怎麼做】\n"
+            "1. 按「▶ 播放這段」看這段是不是真的在打球。\n"
+            "2. 是 → Enter（保留，跳下一段）；不是 → Delete（剪除，跳下一段）。\n"
+            "3. 開始或結束不準 → ← → 移動（Tab 切換起點／終點），或播到正確位置按 I（起點）／O（終點）。\n"
+            "4. 漏掉的球 → 用 J／L 或總覽找到那裡，按 N 新增一段。\n"
+            "5. 全部看完 → 工具列「合併輸出…」。\n\n"
+            "每次修改都會自動存檔，可以隨時關掉下次繼續。"))
+
     def run_analysis(self, video, calibration, max_players, project_path):
         from rally_editor.gui.dialogs import AnalysisDialog
         from rally_editor.pipeline import AnalyzeOptions, analyze
@@ -286,6 +329,14 @@ class MainWindow(QMainWindow):
     def load(self, path):
         self.project = load_project(path)
         self.project_path = path
+        if not os.path.isfile(self.project.video):
+            QMessageBox.information(self, "找不到影片", f"找不到專案記錄的影片：\n{self.project.video}\n請指定影片的位置。")
+            video, _ = QFileDialog.getOpenFileName(self, "指定影片位置", os.path.dirname(path),
+                                                   "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
+            if not video:
+                return
+            self.project.video = os.path.abspath(video)
+            save_project(self.project, path)
         self.points = sorted(self.project.points, key=lambda p: p.clip_start)
         self.project.points = self.points
         source = proxy_path(path) if os.path.isfile(proxy_path(path)) else self.project.video

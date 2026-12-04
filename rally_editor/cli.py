@@ -210,6 +210,20 @@ def cmd_gui(args: argparse.Namespace) -> int:
     return main([args.project] if args.project else [])
 
 
+def cmd_import(args: argparse.Namespace) -> int:
+    from rally_editor.importer import build_project_from_list, parse_list
+    from rally_editor.project import save_project
+    with open(args.list, encoding="utf-8-sig") as f:
+        rows, warnings = parse_list(f.read())
+    project, more = build_project_from_list(args.video, probe(args.video, check_silence=False).duration, rows)
+    for w in warnings + more:
+        print("⚠ " + w)
+    out = args.output or os.path.splitext(args.video)[0] + "_專案.json"
+    save_project(project, out)
+    print(f"匯入 {len(project.points)} 分 → {out}（用 gui 開啟微調，或 export 直接輸出）")
+    return 0
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     from rally_editor.project import load_project
     from rally_editor.review import make_review_video
@@ -384,6 +398,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_gui = sub.add_parser("gui", help="開啟視窗介面（逐段確認、微調、合併輸出）")
     p_gui.add_argument("project", nargs="?", help="專案檔（.json）")
     p_gui.set_defaults(func=cmd_gui)
+
+    p_im = sub.add_parser("import", help="匯入 AI（或人工）判斷的時間清單，建立專案")
+    p_im.add_argument("video", help="原影片")
+    p_im.add_argument("list", help="時間清單（CSV 文字檔；格式見 docs/AI判斷提示詞.md）")
+    p_im.add_argument("-o", "--output", help="專案檔（預設 <影片>_專案.json）")
+    p_im.set_defaults(func=cmd_import)
 
     p_rv = sub.add_parser("review", help="從專案檔輸出檢查用影片（720p，標出第幾分、原影片時間、信心）")
     p_rv.add_argument("project", help="專案檔（.json）")
