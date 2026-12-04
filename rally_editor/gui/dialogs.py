@@ -1,0 +1,321 @@
+"""新專案流程的視窗：標定（在畫面上點球桌四角）、新專案選項、分析進度。"""
+
+import os
+
+from PIL import Image
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+                               QPushButton, QRadioButton, QSlider, QTextEdit, QVBoxLayout, QWidget)
+
+from rally_editor.calibration import Box, create_calibration, extract_frame, order_corners
+from rally_editor.gui.timeline import fmt
+
+STEPS = [("table", "① 球桌四個角（必填）：在桌面四個角各點一下，順序不拘"),
+         ("umpire", "② 裁判（選填）：拖曳框出主桌裁判的上半身"),
+         ("scoreboard", "③ 計分板（選填）：拖曳框出主桌計分板"),
+         ("zone1", "④ 選手區域 1（選填，鏡頭很低時用）：沿著一端選手活動範圍點出多邊形"),
+         ("zone2", "⑤ 選手區域 2（選填）：另一端選手活動範圍")]
+STEP_COLORS = {"table": QColor(0, 220, 0), "umpire": QColor(0, 200, 255), "scoreboard": QColor(255, 0, 255),
+               "zone1": QColor(255, 150, 0), "zone2": QColor(255, 210, 0)}
+
+
+def pil_to_qimage(img: Image.Image) -> QImage:
+    img = img.convert("RGB")
+    return QImage(img.tobytes(), img.width, img.height, img.width * 3, QImage.Format_RGB888).copy()
+
+
+class CalibCanvas(QWidget):
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(960, 540)
+        self.image = QImage()
+        self.step = "table"
+        self.data = {"table": [], "umpire": None, "scoreboard": None, "zone1": [], "zone2": []}
+        self._drag_start = None
+
+    def _rect(self):
+        if self.image.isNull():
+            return QRectF(0, 0, 1, 1)
+        s = self.image.size().scaled(self.size(), Qt.KeepAspectRatio)
+        return QRectF((self.width() - s.width()) / 2, (self.height() - s.height()) / 2, s.width(), s.height())
+
+    def to_image(self, pos):
+        r = self._rect()
+        return ((pos.x() - r.x()) / r.width() * self.image.width(), (pos.y() - r.y()) / r.height() * self.image.height())
+
+    def to_widget(self, x, y):
+        r = self._rect()
+        return QPointF(r.x() + x / self.image.width() * r.width(), r.y() + y / self.image.height() * r.height())
+
+    def mousePressEvent(self, e):
+        if self.image.isNull():
+            return
+        x, y = self.to_image(e.position())
+        if e.button() == Qt.RightButton:          # 右鍵：刪掉最後一點／這個框
+            if self.step in ("table", "zone1", "zone2") and self.data[self.step]:
+                self.data[self.step].pop()
+            elif self.step in ("umpire", "scoreboard"):
+                self.data[self.step] = None
+        elif self.step in ("table", "zone1", "zone2"):
+            if self.step != "table" or len(self.data["table"]) < 4:
+                self.data[self.step].append((x, y))
+        else:
+            self._drag_start = (x, y)
+        self.changed.emit()
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        if self._drag_start and self.step in ("umpire", "scoreboard"):
+            x0, y0 = self._drag_start
+            x1, y1 = self.to_image(e.position())
+            self.data[self.step] = (min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0))
+            self.update()
+
+    def mouseReleaseEvent(self, _):
+        if self._drag_start:
+            self._drag_start = None
+            b = self.data.get(self.step)
+            if b and (b[2] < 5 or b[3] < 5):
+                self.data[self.step] = None
+            self.changed.emit()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), Qt.black)
+        if self.image.isNull():
+            return
+        p.drawImage(self._rect(), self.image)
+        p.setFont(QFont("", 10, QFont.Bold))
+        table = self.data["table"]
+        pts = order_corners(table) if len(table) == 4 else table
+        if pts:
+            poly = QPolygonF([self.to_widget(*q) for q in pts])
+            c = QColor(STEP_COLORS["table"])
+            if len(pts) == 4:
+                fill = QColor(c)
+                fill.setAlpha(50)
+                p.setBrush(fill)
+                p.setPen(QPen(c, 2))
+                p.drawPolygon(poly)
+            p.setBrush(c)
+            for q in pts:
+                p.drawEllipse(self.to_widget(*q), 5, 5)
+        p.setBrush(Qt.NoBrush)
+        for key in ("umpire", "scoreboard"):
+            b = self.data[key]
+            if b:
+                p.setPen(QPen(STEP_COLORS[key], 2))
+                tl = self.to_widget(b[0], b[1])
+                br = self.to_widget(b[0] + b[2], b[1] + b[3])
+                p.drawRect(QRectF(tl, br))
+                p.drawText(tl + QPointF(2, -4), "裁判" if key == "umpire" else "計分板")
+        for key in ("zone1", "zone2"):
+            z = self.data[key]
+            if z:
+                p.setPen(QPen(STEP_COLORS[key], 2, Qt.DashLine))
+                poly = QPolygonF([self.to_widget(*q) for q in z])
+                p.drawPolygon(poly) if len(z) >= 3 else p.drawPolyline(poly)
+                p.drawText(self.to_widget(*z[0]) + QPointF(4, -4), "選手區域 " + key[-1])
+
+
+class CalibrationDialog(QDialog):
+    """在影片畫面上標定。存檔後 self.saved_path 是標定檔路徑。"""
+
+    def __init__(self, video: str, duration: float, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("標定球桌")
+        self.resize(1280, 860)
+        self.video, self.duration = video, duration
+        self.saved_path = None
+        self.frame_time = min(5.0, duration / 2)
+        self.pil_image = None
+
+        self.canvas = CalibCanvas()
+        self.canvas.changed.connect(self._update_state)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, int(duration * 10))
+        self.slider.setValue(int(self.frame_time * 10))
+        self.slider.sliderReleased.connect(lambda: self._load_frame(self.slider.value() / 10))
+        self.time_label = QLabel()
+        self.hint = QLabel()
+        self.hint.setStyleSheet("font-size: 15px; font-weight: bold;")
+        self.state = QLabel()
+
+        steps = QHBoxLayout()
+        self.step_group = QButtonGroup(self)
+        for i, (key, text) in enumerate(STEPS):
+            b = QRadioButton(text.split("：")[0])
+            b.setChecked(i == 0)
+            b.toggled.connect(lambda on, k=key: on and self._set_step(k))
+            self.step_group.addButton(b)
+            steps.addWidget(b)
+
+        clear = QPushButton("清除這一步")
+        clear.clicked.connect(self._clear_step)
+        self.save_button = QPushButton("存檔")
+        self.save_button.clicked.connect(self._save)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+
+        time_row = QHBoxLayout()
+        time_row.addWidget(QLabel("換一個畫面（選球桌沒被擋住的時間）："))
+        time_row.addWidget(self.slider, 1)
+        time_row.addWidget(self.time_label)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.state, 1)
+        for b in (clear, self.save_button, cancel):
+            buttons.addWidget(b)
+        layout = QVBoxLayout(self)
+        layout.addLayout(steps)
+        layout.addWidget(self.hint)
+        layout.addWidget(self.canvas, 1)
+        layout.addLayout(time_row)
+        layout.addLayout(buttons)
+        self._set_step("table")
+        self._load_frame(self.frame_time)
+
+    def _load_frame(self, t):
+        self.frame_time = t
+        self.pil_image = extract_frame(self.video, t)
+        self.canvas.image = pil_to_qimage(self.pil_image)
+        self.time_label.setText(fmt(t))
+        self.canvas.update()
+
+    def _set_step(self, key):
+        self.canvas.step = key
+        self.hint.setText(dict(STEPS)[key] + "　（右鍵：刪掉最後一點）")
+
+    def _clear_step(self):
+        k = self.canvas.step
+        self.canvas.data[k] = [] if k in ("table", "zone1", "zone2") else None
+        self.canvas.update()
+        self._update_state()
+
+    def _update_state(self):
+        d = self.canvas.data
+        n = len(d["table"])
+        zones_ok = (not d["zone1"] and not d["zone2"]) or (len(d["zone1"]) >= 3 and len(d["zone2"]) >= 3)
+        self.state.setText(f"球桌 {n}/4 角　裁判 {'✔' if d['umpire'] else '—'}　計分板 {'✔' if d['scoreboard'] else '—'}　"
+                           f"選手區域 {'✔' if d['zone1'] and d['zone2'] else '—'}"
+                           + ("" if zones_ok else "　（選手區域要兩個都畫，每個至少 3 點）"))
+        self.save_button.setEnabled(n == 4 and zones_ok)
+
+    def _save(self):
+        default = os.path.splitext(self.video)[0] + "_標定.json"
+        path, _ = QFileDialog.getSaveFileName(self, "儲存標定檔（同一個場地角度可以重複使用）", default, "標定檔 (*.json)")
+        if not path:
+            return
+        d = self.canvas.data
+        try:
+            create_calibration(self.video, path, self.frame_time, d["table"],
+                               Box(*d["umpire"]) if d["umpire"] else None,
+                               Box(*d["scoreboard"]) if d["scoreboard"] else None,
+                               [d["zone1"], d["zone2"]] if d["zone1"] and d["zone2"] else None,
+                               image=self.pil_image)
+        except ValueError as e:
+            QMessageBox.warning(self, "標定有問題", str(e))
+            return
+        self.saved_path = path
+        self.accept()
+
+
+class NewProjectDialog(QDialog):
+    """開啟影片後：選標定、單打／雙打、自動分析或自己標。"""
+
+    def __init__(self, video: str, info, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("新專案")
+        self.video, self.info = video, info
+        self.calibration = None
+        self.mode = None   # "analyze" / "manual"
+
+        title = QLabel(f"<b>{os.path.basename(video)}</b>　{fmt(info.duration)}　"
+                       f"{info.display_size[0]}×{info.display_size[1]}　{'有聲音' if info.has_audio else '無聲音'}")
+        self.singles = QRadioButton("單打（2 人）")
+        self.doubles = QRadioButton("雙打（4 人）")
+        self.singles.setChecked(True)
+        self.cal_label = QLabel("尚未選擇標定（自動分析需要）")
+        new_cal = QPushButton("新建標定（在畫面上點球桌）…")
+        new_cal.clicked.connect(self._new_calibration)
+        old_cal = QPushButton("使用既有標定檔…")
+        old_cal.clicked.connect(self._pick_calibration)
+        self.analyze_button = QPushButton("開始自動分析")
+        self.analyze_button.setEnabled(False)
+        self.analyze_button.clicked.connect(lambda: self._finish("analyze"))
+        manual = QPushButton("不分析，自己標")
+        manual.clicked.connect(lambda: self._finish("manual"))
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(title)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("比賽："))
+        row.addWidget(self.singles)
+        row.addWidget(self.doubles)
+        row.addStretch(1)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(new_cal)
+        row.addWidget(old_cal)
+        layout.addLayout(row)
+        layout.addWidget(self.cal_label)
+        note = QLabel("自動分析大約需要影片長度的 1～2 倍時間（看電腦速度）；中途關掉程式，下次會從中斷處繼續。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        row.addWidget(manual)
+        row.addStretch(1)
+        row.addWidget(self.analyze_button)
+        layout.addLayout(row)
+
+    @property
+    def max_players(self):
+        return 2 if self.singles.isChecked() else 4
+
+    def _set_calibration(self, path):
+        self.calibration = path
+        self.cal_label.setText("標定檔：" + os.path.basename(path))
+        self.analyze_button.setEnabled(True)
+
+    def _new_calibration(self):
+        dlg = CalibrationDialog(self.video, self.info.duration, self)
+        if dlg.exec() and dlg.saved_path:
+            self._set_calibration(dlg.saved_path)
+
+    def _pick_calibration(self):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇標定檔", os.path.dirname(self.video), "標定檔 (*.json)")
+        if path:
+            self._set_calibration(path)
+
+    def _finish(self, mode):
+        self.mode = mode
+        self.accept()
+
+
+class AnalysisDialog(QDialog):
+    """分析進度（分析在背景執行，由主視窗啟動）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("自動分析中")
+        self.resize(560, 300)
+        self.stage = QLabel("準備中…")
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        note = QLabel("可以關閉程式，下次再分析同一支影片會從中斷處繼續（姿勢分析結果有快取）。")
+        note.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        for w in (self.stage, self.bar, self.log, note):
+            layout.addWidget(w)
+
+    def set_progress(self, stage, fraction):
+        self.stage.setText(stage)
+        self.bar.setValue(int(fraction * 1000))
+
+    def add_log(self, text):
+        self.log.append(text)

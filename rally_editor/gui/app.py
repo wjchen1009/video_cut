@@ -82,6 +82,11 @@ class Worker(QObject):
             self.failed.emit(str(e))
 
 
+class _ProgressBridge(QObject):
+    progress = Signal(str, float)
+    log = Signal(str)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, project_path: str | None = None):
         super().__init__()
@@ -188,7 +193,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         tb = self.addToolBar("工具")
-        for text, fn, key in [("開啟專案", self.open_project_dialog, "Ctrl+O"),
+        for text, fn, key in [("開啟影片…", self.open_video_dialog, "Ctrl+Shift+O"),
+                              ("開啟專案", self.open_project_dialog, "Ctrl+O"),
                               ("儲存", self.save, "Ctrl+S"),
                               ("復原", self.undo, "Ctrl+Z"),
                               ("合併輸出…", self.export, "Ctrl+E")]:
@@ -224,6 +230,58 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "開啟專案檔", "", "專案檔 (*.json)")
         if path:
             self.load(path)
+
+    def open_video_dialog(self):
+        """開啟影片 → 標定／單打雙打 → 自動分析或自己標。"""
+        from rally_editor.gui.dialogs import NewProjectDialog
+        from rally_editor.video_info import probe
+        video, _ = QFileDialog.getOpenFileName(self, "開啟比賽影片", "", "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
+        if not video:
+            return
+        project_path = os.path.splitext(video)[0] + "_專案.json"
+        if os.path.isfile(project_path):
+            r = QMessageBox.question(self, "已有專案", "這支影片已經有專案檔，要直接開啟嗎？\n（選「否」會重新建立）")
+            if r == QMessageBox.Yes:
+                self.load(project_path)
+                return
+        info = probe(video)
+        dlg = NewProjectDialog(video, info, self)
+        if not dlg.exec():
+            return
+        if dlg.mode == "manual":
+            from rally_editor.project import Project
+            save_project(Project(os.path.abspath(video), info.duration, []), project_path)
+            self.load(project_path)
+            self.status.setText("手動模式：播放到一分開始時按 N 新增一段，用 I／O 設起點、終點。")
+        else:
+            self.run_analysis(video, dlg.calibration, dlg.max_players, project_path)
+
+    def run_analysis(self, video, calibration, max_players, project_path):
+        from rally_editor.gui.dialogs import AnalysisDialog
+        from rally_editor.pipeline import AnalyzeOptions, analyze
+        dlg = AnalysisDialog(self)
+        progress_signal = self._progress_signal = _ProgressBridge()   # 把背景執行緒的進度送回介面
+        progress_signal.progress.connect(dlg.set_progress)
+        progress_signal.log.connect(dlg.add_log)
+
+        def work():
+            result = analyze(video, calibration, AnalyzeOptions(max_players=max_players),
+                             log=progress_signal.log.emit, progress=progress_signal.progress.emit)
+            save_project(result.project, project_path)
+            return result
+
+        def done(result):
+            dlg.accept()
+            self.load(project_path)
+            QMessageBox.information(self, "分析完成", f"找到 {len(result.points)} 分。\n"
+                                    "請逐段確認：Enter 保留、Delete 剪除，勾選「只看有問題的」可以跳過 🟢。")
+
+        def failed(msg):
+            dlg.reject()
+            QMessageBox.warning(self, "分析失敗", msg)
+
+        self._background(work, done, failed)
+        dlg.show()
 
     def load(self, path):
         self.project = load_project(path)
@@ -318,6 +376,9 @@ class MainWindow(QMainWindow):
 
     def select(self, i, seek=True):
         if not self.points:
+            self.current = -1
+            self.view.overlay = "還沒有任何段落：播放到一分開始時按 N 新增"
+            self.view.update()
             return
         i = max(0, min(i, len(self.points) - 1))
         self.current = i

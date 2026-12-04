@@ -245,3 +245,11 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - 開發環境是 Linux 無螢幕：用 `QT_QPA_PLATFORM=offscreen` 與環境變數 `RALLY_GUI_SCREENSHOT`（自動截圖後結束）檢查畫面。截圖在 `docs/`。實際播放、操作手感要在 Windows 上測。
 - **還沒做**：在介面裡開啟影片並執行自動分析（現在要先用指令 `rallies --project` 產生專案）、標定畫面（點球桌四角）、設定頁、擊球點標記顯示、整批調整、2 倍速預覽成品、打包成 Windows 程式。
 - v0.16.1（使用者要求）：跳轉秒數選單 1／3／5／10 秒（預設 5），⏪／⏩ 按鈕、J／L、Ctrl+← →；1、3、5、0 鍵切換秒數。只移動播放位置、不改起訖點。按鈕改兩列（播放與跳轉／編輯）。
+
+### v0.17.0：視窗裡完整流程＋Windows 打包
+- `rally_editor/pipeline.py`：`AnalyzeOptions`、`analyze(video, calibration, opts, log, progress)` → `AnalyzeResult(project, points, grades, hits, events)`、`build_player_filter()`。`cli rallies` 改用它（3 支測試影片回歸仍合格）。
+- `calibration.order_corners()`（任意順序 → 左上、右上、右下、左下）、`create_calibration()`（存標定＋參考畫面）；`cli calib` 改用它。
+- `rally_editor/gui/dialogs.py`：`CalibrationDialog`（點四角、拖框裁判／計分板、點選手區域、右鍵刪最後一點、時間滑桿換畫面）、`NewProjectDialog`（單打／雙打、新建／既有標定、自動分析／自己標）、`AnalysisDialog`（進度、訊息）。主視窗工具列「開啟影片…」；分析在背景執行，完成後存 `<影片>_專案.json` 並載入；手動模式建立空專案。
+- 無螢幕測試：標定畫面截圖正確（亂序四角自動排序）；從視窗跑 IMG_0453 完整分析 → 找到 5 分、自動載入。
+- 打包：`packaging/launcher.py`（雙擊開視窗；`--cli ...` 跑指令版，輸出寫到 RALLY_LOG；自動設定 FFMPEG_DIR／RALLY_MODEL_DIR；Windows 上呼叫 ffmpeg 不閃命令視窗）、`packaging/使用說明.txt`、`.github/workflows/windows-build.yml`（windows-latest、Python 3.12、PyInstaller onedir `TableTennisEditor`、BtbN ffmpeg GPL 版、內附 efficientdet_lite2＋pose_full 模型、Windows 實測、上傳 artifact `TableTennisEditor_Windows`）。
+- 注意：這個環境的 gh 不能用 Actions API（403），只能用 `gh api repos/wjchen1009/video_cut/commits/<sha>/check-runs` 看結果；下載試用版要使用者自己到 GitHub 的 Actions 頁面。ffmpeg GPL 版附帶 libx264／libx265，自用沒問題，若要對外發佈需再檢查授權。

@@ -73,22 +73,13 @@ def cmd_frame(args: argparse.Namespace) -> int:
 
 
 def cmd_calib(args: argparse.Namespace) -> int:
+    from rally_editor.calibration import create_calibration
     image = extract_frame(args.video, args.time)
-    base = os.path.splitext(args.output)[0]
-    extra = {"reference_image": os.path.basename(base) + "_參考畫面.jpg"}
-    if args.long_side != "auto":
-        extra["long_side"] = args.long_side
-    if args.zones:
-        zones = [parse_points(z) for z in args.zones.split("|")]
-        if len(zones) != 2 or any(len(z) < 3 for z in zones):
-            raise ValueError("選手區域要剛好兩個多邊形，每個至少 3 點，用 | 分開")
-        extra["player_zones"] = [[list(p) for p in z] for z in zones]
-    cal = Calibration(image.width, image.height, parse_points(args.table),
-                      parse_box(args.umpire) if args.umpire else None,
-                      parse_box(args.scoreboard) if args.scoreboard else None,
-                      os.path.basename(args.video), args.time, args.note or "", extra)
-    save_calibration(cal, args.output)
-    image.save(base + "_參考畫面.jpg", quality=92)  # 鏡頭追蹤用，不要刪除
+    zones = [parse_points(z) for z in args.zones.split("|")] if args.zones else None
+    cal = create_calibration(args.video, args.output, args.time, parse_points(args.table),
+                             parse_box(args.umpire) if args.umpire else None,
+                             parse_box(args.scoreboard) if args.scoreboard else None,
+                             zones, args.long_side, args.note or "", image)
     preview = os.path.splitext(args.output)[0] + "_預覽.png"
     render_reference(image, cal, args.grid).save(preview)
     print(f"標定檔：{args.output}")
@@ -111,20 +102,11 @@ def cmd_hits(args: argparse.Namespace) -> int:
 
 def _player_filter(args: argparse.Namespace):
     """依 -c 標定檔建立選手篩選器（含鏡頭追蹤）；回傳（已換算到影片大小的標定, 篩選器）。"""
-    from rally_editor.players import PlayerFilter, PlayerFilterSettings
-    cal = load_calibration(args.calibration)
-    info = probe(args.video, check_silence=False)
-    ref_path = reference_image_path(args.calibration, cal)
-    cal = cal.scaled_to(*info.display_size)
-    tracker = None
-    if ref_path and os.path.isfile(ref_path) and not args.no_tracking:
-        from PIL import Image
-        from rally_editor.tracking import CameraTracker
-        ref = Image.open(ref_path).convert("RGB").resize(info.display_size)
-        tracker = CameraTracker(np.asarray(ref))
-    player_filter = PlayerFilter(cal, PlayerFilterSettings(max_players=args.max_players), tracker)
+    from rally_editor.pipeline import AnalyzeOptions, build_player_filter
+    cal, player_filter = build_player_filter(
+        args.video, args.calibration, AnalyzeOptions(max_players=args.max_players, tracking=not args.no_tracking))
     print(f"只保留主球桌附近的人（最多 {args.max_players} 人，球桌長邊：{player_filter.geometry.long_side}，"
-          f"鏡頭追蹤：{'開' if tracker else '關（標定檔沒有參考畫面）' if not args.no_tracking else '關'}）")
+          f"鏡頭追蹤：{'開' if player_filter.tracker else '關'}）")
     return cal, player_filter
 
 
@@ -142,9 +124,12 @@ def _progress_printer():
     last = [-1.0]
 
     def progress(t, end):
-        if t - last[0] >= 1.0:  # 每秒更新一次
+        if t - last[0] >= 1.0 or t >= end:  # 每秒更新一次
             last[0] = t
-            print(f"\r  姿勢分析中 {_format_time(min(t, end))} / {_format_time(end)}", end="", flush=True)
+            if end == 100:
+                print(f"\r  姿勢分析中 {t:5.1f}%", end="", flush=True)
+            else:
+                print(f"\r  姿勢分析中 {_format_time(min(t, end))} / {_format_time(end)}", end="", flush=True)
     return progress
 
 
@@ -260,46 +245,26 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def cmd_rallies(args: argparse.Namespace) -> int:
-    from rally_editor.cutter import Segment
-    from rally_editor.pose import PoseSettings, analyze_poses
-    from rally_editor.rallies import RallySettings, find_rallies, merge_close
-    from rally_editor.confidence import GREEN, RED, YELLOW, assess
-    from rally_editor.project import build_project, save_project
-    from rally_editor.refine import refine_points
-    from rally_editor.states import classify
+    from rally_editor.confidence import GREEN, RED, YELLOW
+    from rally_editor.pipeline import AnalyzeOptions, analyze
+    from rally_editor.project import save_project
 
-    cal, player_filter = _player_filter(args)
-    frames = analyze_poses(args.video, args.start, args.end, PoseSettings(sample_fps=args.fps),
-                           args.cache_dir, _progress_printer(), player_filter)
-    print()
-    info = probe(args.video)
-    duration = info.duration
-    hits = None
-    if info.has_audio and not args.no_audio:
-        from rally_editor.audio import detect_hits
-        hits = [h.time for h in detect_hits(args.video, max(0.0, args.start - 3), None if args.end is None else args.end + 3)]
-    zm = _zone_motion(args, cal, info)
-    events = []
-    if (cal.umpire or cal.scoreboard) and not args.no_events:
-        from rally_editor.events import camera_is_static, detect_events
-        if camera_is_static(frames, cal):
-            print("鏡頭固定：偵測裁判／計分板動作…", flush=True)
-            events = detect_events(args.video, cal, info.display_size, args.start, args.end)
-            print("  " + ("、".join(f"{e.source} {e.start:.1f}" for e in events) if events else "沒有偵測到"))
+    opts = AnalyzeOptions(max_players=args.max_players, fps=args.fps, start=args.start, end=args.end,
+                          use_audio=not args.no_audio, use_events=not args.no_events, tracking=not args.no_tracking,
+                          judge=args.judge, gap_fill=args.gap_fill, min_length=args.min_length,
+                          min_gap=args.min_gap, cache_dir=args.cache_dir)
+    printer = _progress_printer()
+
+    def progress(stage, fraction):
+        if stage == "姿勢分析":
+            printer(fraction * 100, 100)
         else:
-            print("鏡頭會移動：不使用裁判／計分板（一律情況 B）")
-    if args.judge == "evidence":
-        from rally_editor.judge import judge_rallies
-        rallies = judge_rallies(classify(frames, cal), zone_motion=zm, hits=hits, duration=duration,
-                                event_times=[e.start for e in events])
-    else:
-        rallies = find_rallies(classify(frames, cal, zone_motion=zm),
-                               RallySettings(gap_fill=args.gap_fill, min_length=args.min_length), duration,
-                               [e.start for e in events])
-        rallies = merge_close(rallies, [e.start for e in events], args.min_gap)
-    points = refine_points(rallies, hits, duration, events=events)
-    grades = assess(points, hits)
-    print(f"找到 {len(points)} 分（聲音：{'有' if hits is not None else '無'}；"
+            print(f"\n{stage}…", end="", flush=True)
+
+    result = analyze(args.video, args.calibration, opts, log=lambda m: print("\n" + m), progress=progress)
+    print()
+    points, grades = result.points, result.grades
+    print(f"找到 {len(points)} 分（聲音：{'有' if result.hits is not None else '無'}；"
           f"情況 A {sum(p.end_case == 'A' for p in points)} 分、情況 B {sum(p.end_case == 'B' for p in points)} 分）")
     for i, (p, (level, reasons)) in enumerate(zip(points, grades), 1):
         print(f"  {i:3d}. {level} 拋球 {_format_time(p.toss)}（{p.toss_source}） 最後一拍 {_format_time(p.last_hit)}（{p.last_hit_source}）"
@@ -308,15 +273,12 @@ def cmd_rallies(args: argparse.Namespace) -> int:
             print(f"         - {reason}")
     counts = {lv: sum(1 for g, _ in grades if g == lv) for lv in (GREEN, YELLOW, RED)}
     print(f"信心：🟢 {counts[GREEN]}　🟡 {counts[YELLOW]}　🔴 {counts[RED]}")
-    project = build_project(args.video, duration, points, grades, args.calibration,
-                            {"fps": args.fps, "max_players": args.max_players, "audio": hits is not None,
-                             "gap_fill": args.gap_fill, "min_length": args.min_length})
     project_path = args.project or (os.path.splitext(args.cut)[0] + "_專案.json" if args.cut else None)
     if project_path:
-        save_project(project, project_path)
-        print(f"專案檔：{project_path}（可修改後用 export 指令直接輸出）")
+        save_project(result.project, project_path)
+        print(f"專案檔：{project_path}（可修改後用 export 指令直接輸出，或用 gui 指令在視窗裡檢查）")
     if args.cut and points:
-        _export(project, args.cut, args)
+        _export(result.project, args.cut, args)
     return 0
 
 
@@ -342,7 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_calib.add_argument("video", help="影片檔")
     p_calib.add_argument("-o", "--output", required=True, help="標定檔（.json）")
     p_calib.add_argument("--table", required=True,
-                         help='球桌四個角，依 左上 右上 右下 左下，例如 "612,540 1300,540 1450,760 470,760"')
+                         help='球桌四個角（順序不拘，程式會自動排成 左上 右上 右下 左下），例如 "612,540 1300,540 1450,760 470,760"')
     p_calib.add_argument("--umpire", help="選填：裁判位置 x,y,寬,高")
     p_calib.add_argument("--scoreboard", help="選填：計分板位置 x,y,寬,高")
     p_calib.add_argument("-t", "--time", type=parse_time, default=1.0, help="預覽用的畫面時間")

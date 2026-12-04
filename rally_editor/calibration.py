@@ -159,6 +159,36 @@ def reference_image_path(cal_path: str, cal: Calibration) -> str | None:
     return os.path.join(os.path.dirname(os.path.abspath(cal_path)), name)
 
 
+def order_corners(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """任意順序點的四個角 → 左上、右上、右下、左下（畫面上順時針，從最靠左上的角開始）。"""
+    import math
+    cx = sum(p[0] for p in points) / len(points)
+    cy = sum(p[1] for p in points) / len(points)
+    pts = sorted(points, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))  # y 向下 → 順時針
+    first = min(range(len(pts)), key=lambda i: pts[i][0] + pts[i][1])
+    return pts[first:] + pts[:first]
+
+
+def create_calibration(video: str, output: str, time: float, table, umpire: Box | None = None,
+                       scoreboard: Box | None = None, zones=None, long_side: str = "auto",
+                       note: str = "", image: Image.Image | None = None) -> Calibration:
+    """建立標定檔，並另存參考畫面（鏡頭追蹤用）。table 可以是任意順序的四個角。"""
+    image = image or extract_frame(video, time)
+    base = os.path.splitext(output)[0]
+    extra = {"reference_image": os.path.basename(base) + "_參考畫面.jpg"}
+    if long_side != "auto":
+        extra["long_side"] = long_side
+    if zones:
+        if len(zones) != 2 or any(len(z) < 3 for z in zones):
+            raise ValueError("選手區域要剛好兩個多邊形，每個至少 3 點")
+        extra["player_zones"] = [[list(map(float, p)) for p in z] for z in zones]
+    cal = Calibration(image.width, image.height, order_corners([tuple(map(float, p)) for p in table]),
+                      umpire, scoreboard, os.path.basename(video), time, note, extra)
+    save_calibration(cal, output)
+    image.save(base + "_參考畫面.jpg", quality=92)  # 鏡頭追蹤用，不要刪除
+    return cal
+
+
 def extract_frame(video: str, time: float) -> Image.Image:
     """取出指定時間的一格（已依旋轉資訊轉正）。"""
     cmd = [find_tool("ffmpeg"), "-hide_banner", "-loglevel", "error",
