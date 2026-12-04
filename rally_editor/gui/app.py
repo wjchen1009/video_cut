@@ -131,7 +131,7 @@ class MainWindow(QMainWindow):
         self.reasons.setMaximumHeight(140)
         self.reasons.setFocusPolicy(Qt.NoFocus)
         self.summary = QLabel()
-        self.only_problems = QCheckBox("只看有問題的（🟡🔴）")
+        self.only_problems = QCheckBox("只看有問題的（🟡🔴 與被刪除的重發球）")
         self.only_problems.setFocusPolicy(Qt.NoFocus)
 
         def button(text, fn, tip=""):
@@ -452,7 +452,9 @@ class MainWindow(QMainWindow):
 
     def step_segment(self, d):
         i = self.current + d
-        while 0 <= i < len(self.points) and self.only_problems.isChecked() and self.points[i].confidence == "🟢":
+        # 「只看有問題的」：跳過 🟢，但被刪掉的重發球一定要看一眼（AI 判斷重發不穩定）
+        while (0 <= i < len(self.points) and self.only_problems.isChecked()
+               and self.points[i].confidence == "🟢" and not self.points[i].is_let):
             i += d
         if 0 <= i < len(self.points):
             self.select(i)

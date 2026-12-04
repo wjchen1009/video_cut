@@ -1,9 +1,10 @@
 """匯入其他 AI（或人工）判斷的時間清單，建立專案，再到視窗介面微調。
 
 格式（CSV，第一行是欄位名稱；AI 回覆裡的其他文字、``` 符號會自動忽略）：
-    point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note
-    1,0:04.8,0:08.3,0:08.5,near,high,
-    2,0:14.0,0:16.0,,unknown,low,可能是重發
+    point,type,serve_toss,last_hit,umpire_or_scoreboard,game,score_after,winner,confidence,note
+    1,rally,0:04.8,0:08.3,0:09.8,1,1-0,near,high,
+    2,let,0:14.0,0:16.0,,1,1-0,unknown,medium,
+（舊格式 point,serve_toss,last_hit,umpire_or_scoreboard,winner,confidence,note 也能讀。）
 時間可寫 1:23.4、01:23、83.4、0:01:23.4；空白 = 不知道。
 serve_toss 空白表示影片開頭就在對打。
 
@@ -21,7 +22,9 @@ from datetime import datetime
 from rally_editor.project import Project, ProjectPoint
 from rally_editor.timecodes import UNKNOWN
 
-FIELDS = ["point", "serve_toss", "last_hit", "umpire_or_scoreboard", "winner", "confidence", "note"]
+FIELDS = ["point", "type", "serve_toss", "last_hit", "umpire_or_scoreboard", "game", "score_after", "winner",
+          "confidence", "note"]
+OLD_FIELDS = ["point", "serve_toss", "last_hit", "umpire_or_scoreboard", "winner", "confidence", "note"]
 ALIASES = {
     "point": ["point", "no", "#", "分", "編號", "第幾分"],
     "serve_toss": ["serve_toss", "toss", "serve", "start", "拋球", "發球", "開始"],
@@ -30,6 +33,9 @@ ALIASES = {
     "winner": ["winner", "得分", "得分方"],
     "confidence": ["confidence", "信心", "把握"],
     "note": ["note", "notes", "備註", "說明"],
+    "type": ["type", "event_type", "類型"],
+    "game": ["game", "局", "局數"],
+    "score_after": ["score_after", "score", "比分"],
 }
 CONFIDENCE = {"high": "🟢", "高": "🟢", "medium": "🟡", "mid": "🟡", "中": "🟡", "low": "🔴", "低": "🔴"}
 WINNER = {"near": "近端", "far": "遠端", "left": "左方", "right": "右方", "unknown": UNKNOWN, "": UNKNOWN}
@@ -74,12 +80,13 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
             if h:
                 header = h
                 continue
-            header = {f: i for i, f in enumerate(FIELDS)}
+            header = {f: i for i, f in enumerate(FIELDS if len(cells) >= len(FIELDS) else OLD_FIELDS)}
         get = lambda f: cells[header[f]].strip() if f in header and header[f] < len(cells) else ""
         try:
             row = {"toss": parse_time(get("serve_toss")), "last_hit": parse_time(get("last_hit")),
                    "event": parse_time(get("umpire_or_scoreboard")), "winner": get("winner"),
-                   "confidence": get("confidence"), "note": get("note"), "label": get("point")}
+                   "confidence": get("confidence"), "note": get("note"), "label": get("point"),
+                   "type": get("type").lower(), "game": get("game"), "score": get("score_after")}
         except ValueError as e:
             warnings.append(f"第 {lineno} 行略過：{e}")
             continue
@@ -99,8 +106,11 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
 LET_WORDS = ("重發", "let")
 
 
-def is_let(note: str) -> bool:
-    return any(w in (note or "").lower() for w in LET_WORDS)
+def is_let(row: dict) -> bool:
+    """有 type 欄位就看 type（let／重發）；沒有才從備註找「重發」。"""
+    if row.get("type"):
+        return row["type"] in ("let", "重發", "重發球")
+    return any(w in (row.get("note") or "").lower() for w in LET_WORDS)
 
 
 def build_project_from_list(video: str, duration: float, rows: list[dict], lead: float = 1.0,
@@ -123,18 +133,22 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
             warnings.append(f"第 {r['label'] or i} 分的時間不合理（拋球 {toss}、最後一拍 {last}），已略過")
             continue
         conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
-        let = is_let(r["note"])
+        let = is_let(r)
         if let:
             reasons.append("重發球，已刪除（若不是重發，按 Enter 恢復）" if drop_lets else "重發球")
         elif conf != "🟢":
             reasons.append("AI 沒把握" if conf == "🔴" else "AI 不太確定")
         if r["note"]:
             reasons.append(r["note"])
+        # 局數、比分只是參考：寫進備註（時間碼清單看得到），不放進判斷理由
+        info = "　".join(x for x in (f"第 {r['game']} 局" if r.get("game") else "",
+                                     f"比分 {r['score']}" if r.get("score") else "") if x)
         points.append(ProjectPoint(clip_start=round(start, 3), clip_end=round(end, 3),
                                    toss=round(toss if toss is not None else 0.0, 3), last_hit=round(last, 3),
                                    toss_source="AI", last_hit_source="AI", end_case=case, confidence=conf,
                                    reasons=reasons, winner=WINNER.get(r["winner"].strip().lower(), r["winner"] or UNKNOWN),
-                                   is_let=let, keep=not (let and drop_lets), note=r["note"]))
+                                   is_let=let, keep=not (let and drop_lets),
+                                   note="；".join(x for x in (info, r["note"]) if x)))
     kept = [p for p in points if p.keep]
     for a, b in zip(kept, kept[1:]):
         if b.clip_start < a.clip_end:
