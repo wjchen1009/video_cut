@@ -62,14 +62,18 @@ def parse_segments(text: str) -> list[Segment]:
     return segments
 
 
-def normalize_segments(segments: list[Segment], duration: float) -> list[Segment]:
-    """排序、裁到影片範圍內、合併重疊區間，去掉長度為 0 的區間。"""
+MERGE_GAP = 0.8      # 兩段間隔小於此秒數就接成一段（避免一閃而過的跳接）
+AUDIO_FADE = 0.04    # 每段聲音頭尾淡入淡出（秒），避免硬切時「啵」一聲；畫面仍是硬切
+
+
+def normalize_segments(segments: list[Segment], duration: float, merge_gap: float = MERGE_GAP) -> list[Segment]:
+    """排序、裁到影片範圍內、合併重疊或間隔很短的區間，去掉長度為 0 的區間。"""
     result: list[Segment] = []
     for seg in sorted(segments, key=lambda s: s.start):
         start, end = max(0.0, seg.start), min(duration, seg.end)
         if end <= start:
             continue
-        if result and start <= result[-1].end:
+        if result and start <= result[-1].end + merge_gap:
             result[-1].end = max(result[-1].end, end)
         else:
             result.append(Segment(start, end))
@@ -101,6 +105,7 @@ def _encode_segment(info: VideoInfo, seg: Segment, out_path: str, settings: Enco
            "-ss", f"{seg.start:.3f}", "-t", f"{seg.duration:.3f}", "-i", info.path,
            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
            *_video_codec_args(info, settings), *_color_args(info),
+           "-af", f"afade=t=in:d={AUDIO_FADE},afade=t=out:st={max(0.0, seg.duration - AUDIO_FADE):.3f}:d={AUDIO_FADE}",
            "-c:a", "aac", "-b:a", settings.audio_bitrate,
            "-avoid_negative_ts", "make_zero", out_path]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")

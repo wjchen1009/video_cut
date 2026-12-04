@@ -345,6 +345,10 @@ class ImportListDialog(QDialog):
         load.clicked.connect(self._load_file)
         check = QPushButton("檢查")
         check.clicked.connect(self._check)
+        from PySide6.QtWidgets import QCheckBox
+        self.drop_lets = QCheckBox("重發球預設剪除（仍列在清單裡，可以恢復）")
+        self.drop_lets.setChecked(True)
+        self.drop_lets.toggled.connect(lambda _: self._check())
         self.ok = QPushButton("建立專案並開始微調")
         self.ok.setEnabled(False)
         self.ok.clicked.connect(self.accept)
@@ -353,6 +357,7 @@ class ImportListDialog(QDialog):
         self.text.textChanged.connect(lambda: self.ok.setEnabled(False))
         row = QHBoxLayout()
         row.addWidget(load)
+        row.addWidget(self.drop_lets)
         row.addStretch(1)
         for b in (check, self.ok, cancel):
             row.addWidget(b)
@@ -373,10 +378,11 @@ class ImportListDialog(QDialog):
     def _check(self):
         from rally_editor.importer import build_project_from_list, parse_list
         rows, warnings = parse_list(self.text.toPlainText())
-        project, more = build_project_from_list(self.video, self.duration, rows)
+        project, more = build_project_from_list(self.video, self.duration, rows, drop_lets=self.drop_lets.isChecked())
         warnings += more
         n = len(project.points)
-        msg = f"<b>讀到 {n} 分</b>"
+        lets = sum(p.is_let for p in project.points)
+        msg = f"<b>讀到 {n} 分</b>" + (f"（其中重發 {lets} 分）" if lets else "")
         if n:
             msg += f"（{fmt(project.points[0].clip_start)} ～ {fmt(project.points[-1].clip_end)}）"
         if warnings:

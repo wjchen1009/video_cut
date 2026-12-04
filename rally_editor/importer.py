@@ -87,9 +87,18 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
     return rows, warnings
 
 
+LET_WORDS = ("重發", "let")
+
+
+def is_let(note: str) -> bool:
+    return any(w in (note or "").lower() for w in LET_WORDS)
+
+
 def build_project_from_list(video: str, duration: float, rows: list[dict], lead: float = 1.0,
-                            tail_b: float = 1.0, tail_a: float = 1.5) -> tuple[Project, list[str]]:
-    """依剪輯規則換算剪輯範圍，建立專案。回傳（專案, 警告訊息）。"""
+                            tail_b: float = 1.0, tail_a: float = 1.5,
+                            drop_lets: bool = True) -> tuple[Project, list[str]]:
+    """依剪輯規則換算剪輯範圍，建立專案。回傳（專案, 警告訊息）。
+    drop_lets：note 寫「重發」的分預設剪除（仍留在清單裡，使用者可以恢復）。"""
     warnings, points = [], []
     for i, r in enumerate(sorted(rows, key=lambda r: r["toss"] if r["toss"] is not None else 0.0), 1):
         toss, last, event = r["toss"], r["last_hit"], r["event"]
@@ -105,7 +114,11 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
             warnings.append(f"第 {r['label'] or i} 分的時間不合理（拋球 {toss}、最後一拍 {last}），已略過")
             continue
         conf = CONFIDENCE.get(r["confidence"].strip().lower(), "🟡")
-        if conf != "🟢":
+        let = is_let(r["note"])
+        if let:
+            conf = "🔴"
+            reasons.append("重發球，預設剪除（要保留請按 Enter）" if drop_lets else "重發球，請確認是否保留")
+        elif conf != "🟢":
             reasons.append("AI 沒把握" if conf == "🔴" else "AI 不太確定")
         if r["note"]:
             reasons.append(r["note"])
@@ -113,8 +126,9 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
                                    toss=round(toss if toss is not None else 0.0, 3), last_hit=round(last, 3),
                                    toss_source="AI", last_hit_source="AI", end_case=case, confidence=conf,
                                    reasons=reasons, winner=WINNER.get(r["winner"].strip().lower(), r["winner"] or UNKNOWN),
-                                   note=r["note"]))
-    for a, b in zip(points, points[1:]):
+                                   is_let=let, keep=not (let and drop_lets), note=r["note"]))
+    kept = [p for p in points if p.keep]
+    for a, b in zip(kept, kept[1:]):
         if b.clip_start < a.clip_end:
             warnings.append(f"{a.clip_start:.1f} 秒和 {b.clip_start:.1f} 秒開始的兩分剪輯範圍重疊，輸出時會合併成一段")
     project = Project(os.path.abspath(video), duration, points, "", {"source": "AI 時間清單"},

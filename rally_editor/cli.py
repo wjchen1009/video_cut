@@ -215,12 +215,15 @@ def cmd_import(args: argparse.Namespace) -> int:
     from rally_editor.project import save_project
     with open(args.list, encoding="utf-8-sig") as f:
         rows, warnings = parse_list(f.read())
-    project, more = build_project_from_list(args.video, probe(args.video, check_silence=False).duration, rows)
+    project, more = build_project_from_list(args.video, probe(args.video, check_silence=False).duration, rows,
+                                            drop_lets=not args.keep_lets)
     for w in warnings + more:
         print("⚠ " + w)
     out = args.output or os.path.splitext(args.video)[0] + "_專案.json"
     save_project(project, out)
-    print(f"匯入 {len(project.points)} 分 → {out}（用 gui 開啟微調，或 export 直接輸出）")
+    lets = sum(p.is_let for p in project.points)
+    print(f"匯入 {len(project.points)} 分（其中重發 {lets} 分{'，預設剪除' if lets and not args.keep_lets else ''}）→ {out}"
+          "（用 gui 開啟微調，或 export 直接輸出）")
     return 0
 
 
@@ -403,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_im.add_argument("video", help="原影片")
     p_im.add_argument("list", help="時間清單（CSV 文字檔；格式見 docs/AI判斷提示詞.md）")
     p_im.add_argument("-o", "--output", help="專案檔（預設 <影片>_專案.json）")
+    p_im.add_argument("--keep-lets", action="store_true", help="重發球也預設保留（預設剪除，但仍留在專案裡）")
     p_im.set_defaults(func=cmd_import)
 
     p_rv = sub.add_parser("review", help="從專案檔輸出檢查用影片（720p，標出第幾分、原影片時間、信心）")
