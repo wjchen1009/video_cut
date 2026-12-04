@@ -67,6 +67,8 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
         if "," not in line:
             continue  # AI 的說明文字
         cells = next(csv.reader(io.StringIO(line)))
+        if header is not None and _header_map(cells):
+            continue  # 表格重複出現時的欄位名稱那一行
         if header is None:
             h = _header_map(cells)
             if h:
