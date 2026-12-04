@@ -284,3 +284,4 @@ curl -sSL -o <檔名> "https://drive.usercontent.google.com/download?id=<檔案I
 - v0.22.2：使用者回報播放鍵好像沒作用（Windows，未能重現）→ 修正跳轉後舊位置觸發自動暫停的競態；結尾按空白鍵重播本段。
 - v0.22.3：使用者回報按播放畫面不動 → 預覽影片製作中直接播 4K HDR 原影片在 Windows 可能沒畫面，且做好後不會自動換上。改為做好立刻換上（等 LoadedMedia 再回到原位置）、進度百分比、收不到畫面時用截圖補、QT_DISABLE_HW_TEXTURES_CONVERSION=1；Windows CI 加播放測試（RALLY_GUI_PLAYTEST，H.264＋10-bit HEVC）。教訓：GUI 改動只在 Linux 測過，Windows 播放沒有自動測試。
 - v0.22.4：使用者截圖：波形會動、畫面不動或整片綠色（顯示卡解碼畫面轉 QImage 失敗）→ QT_FFMPEG_DECODING_HW_DEVICE_TYPES=none 強制軟體解碼；_looks_broken 濾掉綠畫面改用截圖補。注意：CI 的 Windows 機器沒有顯示卡，無法重現使用者顯示卡的情況，要靠使用者實測確認。
+- v0.22.5：使用者要求「可以等預覽影片做好，但開始剪輯後不能再出問題」→ 開啟時先做預覽影片（可取消的進度視窗），做好才進入剪輯。v0.22.3、v0.22.4 的 Windows 播放測試（H.264、10-bit HEVC）都通過。

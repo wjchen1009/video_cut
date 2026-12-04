@@ -119,6 +119,7 @@ class MainWindow(QMainWindow):
         self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
         self._stop_from, self._stop_armed = 0.0, False
         self.proxy_pct = None
+        self.ready = False
         self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
         self._threads = []
 
@@ -422,6 +423,8 @@ class MainWindow(QMainWindow):
         dlg.show()
 
     def load(self, path):
+        self.ready = False
+        self.player.stop()
         self.project = load_project(path)
         self.project_path = path
         if not os.path.isfile(self.project.video):
@@ -432,29 +435,93 @@ class MainWindow(QMainWindow):
                 return
             self.project.video = os.path.abspath(video)
             save_project(self.project, path)
+        self.points, self.current = [], -1
+        self.refresh_table()
+        proxy = proxy_path(path)
+        if os.path.isfile(proxy):
+            self._open_editor(path, proxy)
+        else:
+            self._make_proxy_then_open(path, proxy)
+
+    def _make_proxy_then_open(self, path, proxy):
+        """第一次開啟：先做好預覽影片（顯示進度、可取消），做好才進入剪輯畫面。
+        剪輯中絕不直接播 4K HDR 原影片（Windows 上可能沒畫面或整片綠色）。"""
+        dlg = QProgressDialog("", "取消", 0, 100, self)
+        dlg.setWindowTitle("準備預覽影片")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(620)
+        dlg.setStyleSheet("QLabel { font-size: 15px; } QProgressBar { min-height: 28px; font-size: 15px; }")
+        bar = QProgressBar(dlg)
+        bar.setRange(0, 100)
+        bar.setFormat("%p%")
+        bar.setAlignment(Qt.AlignCenter)
+        dlg.setBar(bar)
+        base_text = (f"正在準備 {os.path.basename(self.project.video)} 的預覽影片…\n"
+                     "（每支影片只有第一次開啟需要；做好後才開始剪輯，播放、跳轉才會順。\n"
+                     "最後輸出一律用原影片，畫質不變。）")
+        dlg.setLabelText(base_text)
+        dlg.setValue(0)
+        dlg.show()
+        started = time.monotonic()
+        cancel = self._proxy_cancel = threading.Event()
+        bridge = self._proxy_bridge = _ProgressBridge()
+
+        def on_progress(_label, pct):
+            dlg.setValue(int(pct))
+            text = base_text
+            elapsed = time.monotonic() - started
+            if 2 < pct < 100 and elapsed > 5:
+                left = elapsed * (100 - pct) / pct
+                text += f"\n預估還要 {int(left // 60)} 分 {int(left % 60):02d} 秒"
+            dlg.setLabelText(text)
+        bridge.progress.connect(on_progress)
+        dlg.canceled.connect(cancel.set)
+        video, duration = self.project.video, self.project.duration
+        self.project = None   # 做好之前不算開啟（避免在剪輯畫面上操作）
+
+        def done(_):
+            was_canceled = cancel.is_set()
+            dlg.canceled.disconnect()   # 關閉視窗本身也會送出「取消」，先斷開
+            dlg.close()
+            if was_canceled:
+                self.status.setText("已取消。重新開啟影片或專案時會再準備預覽影片。")
+                return
+            self.project = load_project(path)
+            self._open_editor(path, proxy)
+
+        def failed(msg):
+            was_canceled = cancel.is_set()
+            dlg.canceled.disconnect()
+            dlg.close()
+            if not was_canceled:
+                QMessageBox.warning(self, "預覽影片做不出來", "預覽影片產生失敗，無法開始剪輯：\n" + msg[-800:])
+        self._background(lambda: make_proxy(video, proxy, progress=lambda p: bridge.progress.emit("", p),
+                                            duration=duration, cancel=cancel), done, failed)
+
+    def closeEvent(self, event):
+        """關閉程式時停止還在做的預覽影片（不留下背景的 ffmpeg）。"""
+        cancel = getattr(self, "_proxy_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        super().closeEvent(event)
+
+    def _open_editor(self, path, proxy):
         self.points = sorted(self.project.points, key=lambda p: p.clip_start)
         self.project.points = self.points
         self.undo_stack, self.redo_stack = [], []
         for p in self.points:   # 舊版專案：沒改過的分，用目前的時間當原始時間
             if p.orig_start is None and not p.edited:
                 p.orig_start, p.orig_end, p.orig_keep = p.clip_start, p.clip_end, p.keep
-        source = proxy_path(path) if os.path.isfile(proxy_path(path)) else self.project.video
-        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(source)))
+        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(proxy)))
         self.overview.set_data(self.project.duration, self.points)
         self.refresh_table()
         self.select(0)
         self.setWindowTitle(f"桌球對打剪輯 — {os.path.basename(self.project.video)}")
         self._background(lambda: waveform(self.project.video), self._set_wave)
-        self.proxy_pct = None if os.path.isfile(proxy_path(path)) else 0
-        if self.proxy_pct is not None:
-            self.status.setText("正在背景產生預覽用影片（第一次開啟這支影片才需要）…")
-            bridge = self._proxy_bridge = _ProgressBridge()
-            bridge.progress.connect(self._proxy_progress)
-            video, out, duration = self.project.video, proxy_path(path), self.project.duration
-            self._background(lambda: make_proxy(video, out, progress=lambda p: bridge.progress.emit("", p),
-                                                duration=duration),
-                             lambda _: self._proxy_ready(path, out),
-                             lambda msg: self.status.setText("預覽用影片產生失敗：" + msg))
+        self.ready = True
 
     def _media_status(self, status):
         """換上預覽影片後，等載入完成再回到原本的位置（載入前設定位置會被忽略）。"""
@@ -468,21 +535,6 @@ class MainWindow(QMainWindow):
             else:
                 self._show_poster(pos / 1000)
 
-    def _proxy_progress(self, _label, pct):
-        self.proxy_pct = pct
-        self.status.setText(f"正在產生預覽用影片 {pct:.0f}%（完成前播放可能沒有畫面，完成後會自動切換）")
-
-    def _proxy_ready(self, project_path, proxy):
-        """預覽影片做好就立刻換上（保留播放位置與播放狀態）。"""
-        self.proxy_pct = None
-        if self.project_path != project_path:
-            return
-        pos = self.player.position()
-        playing = self.player.playbackState() == QMediaPlayer.PlayingState
-        self._pending_resume = (pos, playing, self.stop_at)
-        self.player.setSource(QUrl.fromLocalFile(os.path.abspath(proxy)))
-        self.status.setText("預覽用影片已產生並換上，播放、拖動會更順。")
-
     def _background(self, fn, on_done, on_fail=None):
         worker = Worker(fn)
         worker.done.connect(on_done)
@@ -495,9 +547,6 @@ class MainWindow(QMainWindow):
         if (self.project and self.player.playbackState() == QMediaPlayer.PlayingState
                 and time.monotonic() - self.view.frame_time > 1.0 and not self._poster_busy):
             self._show_poster(self.player.position() / 1000, force=True)
-            if self.proxy_pct is not None:
-                self.status.setText(f"預覽用影片還在產生（{self.proxy_pct:.0f}%），現在播放畫面會一頓一頓；"
-                                    "完成後會自動切換成順暢的畫面。")
 
     def _show_poster(self, t, force=False):
         """切換段落時先顯示該時間的畫面（播放器還沒畫出來之前不會是黑的）。"""
@@ -871,8 +920,16 @@ def main(argv=None):
                         f"pos_end={win.player.position()} state={win.player.playbackState().name}\n")
             images.clear()
             app.quit()
-        QTimer.singleShot(4000, start)
-        QTimer.singleShot(8000, finish)
+        waited = [0]
+
+        def wait_ready():
+            waited[0] += 1
+            if getattr(win, "ready", False) or waited[0] > 240:
+                QTimer.singleShot(2000, start)
+                QTimer.singleShot(6000, finish)
+            else:
+                QTimer.singleShot(500, wait_ready)
+        QTimer.singleShot(500, wait_ready)
     shot = os.environ.get("RALLY_GUI_SCREENSHOT")
     if shot:   # 開發用：自動截圖後結束
         def grab():

@@ -13,7 +13,8 @@ def proxy_path(project_path: str) -> str:
     return os.path.splitext(project_path)[0] + "_預覽.mp4"
 
 
-def make_proxy(video: str, out: str, height: int = 720, progress=None, duration: float = 0.0) -> None:
+def make_proxy(video: str, out: str, height: int = 720, progress=None, duration: float = 0.0,
+               cancel=None) -> None:
     """預覽用影片：720p H.264、每 0.5 秒一個關鍵畫面（拖動、跳轉很順）、HDR 轉成一般色彩也能播放。
     只給介面預覽用，最後輸出一律用原影片。progress(0～100) 回報進度（需要 duration）。"""
     tmp = out + ".part.mp4"
@@ -29,6 +30,9 @@ def make_proxy(video: str, out: str, height: int = 720, progress=None, duration:
     reader.start()
     last = -1
     for line in proc.stdout:
+        if cancel is not None and cancel.is_set():
+            proc.kill()
+            break
         if progress and duration > 0 and line.startswith("out_time_us="):
             try:
                 pct = int(min(99, int(line.split("=", 1)[1]) / 1e6 / duration * 100))
@@ -39,6 +43,10 @@ def make_proxy(video: str, out: str, height: int = 720, progress=None, duration:
                 progress(pct)
     proc.wait()
     reader.join()
+    if cancel is not None and cancel.is_set():
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return
     if proc.returncode != 0:
         raise RuntimeError("".join(err).strip())
     os.replace(tmp, out)
