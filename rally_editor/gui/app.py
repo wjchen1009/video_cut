@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QLabel, QMainWindow, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
+from rally_editor import __version__
 from rally_editor.gui.media import make_proxy, proxy_path, waveform
 from rally_editor.gui.timeline import COLORS, DetailTimeline, OverviewTimeline, fmt
 from rally_editor.project import ProjectPoint, export_project, load_project, save_project
@@ -209,16 +210,7 @@ class MainWindow(QMainWindow):
         central.setLayout(root)
         self.setCentralWidget(central)
 
-        tb = self.addToolBar("工具")
-        for text, fn, key in [("開啟影片（匯入 AI 時間清單）… Ctrl+I", self.open_video_dialog, "Ctrl+I"),
-                              ("開啟專案 Ctrl+O", self.open_project_dialog, "Ctrl+O"),
-                              ("儲存 Ctrl+S", self.save, "Ctrl+S"),
-                              ("合併輸出… Ctrl+E", self.export, "Ctrl+E"),
-                              ("說明／快速鍵 F1", self.show_help, "F1")]:
-            a = QAction(text, self)
-            a.setShortcut(QKeySequence(key))
-            a.triggered.connect(fn)
-            tb.addAction(a)
+        self._build_menus()
 
         keys = {Qt.Key_Space: self.toggle_play, Qt.Key_Return: lambda: self.decide(True),
                 Qt.Key_Enter: lambda: self.decide(True), Qt.Key_Delete: lambda: self.decide(False),
@@ -244,6 +236,62 @@ class MainWindow(QMainWindow):
 
         if project_path:
             self.load(project_path)
+
+    def _build_menus(self):
+        """選單列。檔案類用真的快速鍵；其他快速鍵由 QShortcut 處理，選單只顯示（\t 後面的字），避免重複綁定。"""
+        bar = self.menuBar()
+
+        def add(menu, text, fn, key=None, label=None):
+            a = QAction(text + (f"\t{label}" if label else ""), self)
+            if key:
+                a.setShortcut(QKeySequence(key))
+            a.triggered.connect(fn)
+            menu.addAction(a)
+            return a
+
+        m = bar.addMenu("檔案(&F)")
+        add(m, "開啟影片（匯入 AI 時間清單）…", self.open_video_dialog, "Ctrl+I")
+        add(m, "開啟專案…", self.open_project_dialog, "Ctrl+O")
+        add(m, "儲存", self.save, "Ctrl+S")
+        m.addSeparator()
+        add(m, "合併輸出…", self.export, "Ctrl+E")
+        m.addSeparator()
+        add(m, "結束", self.close, "Alt+F4")
+
+        m = bar.addMenu("編輯(&E)")
+        add(m, "復原上一步", self.undo, label="Ctrl+Z")
+        add(m, "重做", self.redo, label="Ctrl+Y")
+        add(m, "還原這一分（回到 AI 原本的時間）", self.reset_point, label="R")
+        m.addSeparator()
+        add(m, "保留這段，跳下一段", lambda: self.decide(True), label="Enter")
+        add(m, "剪除這段，跳下一段", lambda: self.decide(False), label="Delete")
+        add(m, "在目前位置新增一段", self.add_segment, label="N")
+        m.addSeparator()
+        add(m, "切換調整起點／終點", self.toggle_edge, label="Tab")
+        add(m, "起點設在目前畫面", lambda: self.set_edge_here("start"), label="I")
+        add(m, "終點設在目前畫面", lambda: self.set_edge_here("end"), label="O")
+        add(m, "起點／終點提早 0.25 秒", lambda: self.nudge(self.detail.active_edge, -STEP), label="←")
+        add(m, "起點／終點延後 0.25 秒", lambda: self.nudge(self.detail.active_edge, STEP), label="→")
+        add(m, "起點／終點提早 1 秒", lambda: self.nudge(self.detail.active_edge, -BIG_STEP), label="Shift+←")
+        add(m, "起點／終點延後 1 秒", lambda: self.nudge(self.detail.active_edge, BIG_STEP), label="Shift+→")
+
+        m = bar.addMenu("播放(&P)")
+        add(m, "播放／暫停", self.toggle_play, label="空白鍵")
+        add(m, "播放這段", self.play_segment)
+        add(m, "快速檢查（開頭、結尾各 2 秒）", self.quick_check, label="Q")
+        m.addSeparator()
+        add(m, "上一段", lambda: self.step_segment(-1), label="PageUp")
+        add(m, "下一段", lambda: self.step_segment(1), label="PageDown")
+        m.addSeparator()
+        add(m, "往回跳", lambda: self.jump(-1), label="J")
+        add(m, "往前跳", lambda: self.jump(1), label="L")
+        for n, idx, k in ((1, 0, "1"), (3, 1, "3"), (5, 2, "5"), (10, 3, "0")):
+            add(m, f"一次跳 {n} 秒", lambda i=idx: self.jump_box.setCurrentIndex(i), label=k)
+
+        m = bar.addMenu("說明(&H)")
+        add(m, "說明與快速鍵", self.show_help, "F1")
+        add(m, "關於", lambda: QMessageBox.information(
+            self, "關於", f"桌球對打剪輯 v{__version__}\nhttps://github.com/wjchen1009/video_cut"))
 
     # ---- 載入／存檔 ----
     def open_project_dialog(self):
