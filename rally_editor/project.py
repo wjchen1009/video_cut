@@ -37,6 +37,9 @@ class ProjectPoint:
     edited: bool = False        # 使用者手動調整過
     note: str = ""
     rally: dict = field(default_factory=dict)  # 姿勢判斷的原始區間（參考用）
+    orig_start: float | None = None   # 匯入時（AI）的原始範圍與決定，「還原這一分」用
+    orig_end: float | None = None
+    orig_keep: bool | None = None
 
 
 @dataclass

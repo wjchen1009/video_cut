@@ -153,6 +153,8 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
                                    toss_source="AI", last_hit_source="AI", end_case=case, confidence=conf,
                                    reasons=reasons, winner=WINNER.get(r["winner"].strip().lower(), r["winner"] or UNKNOWN),
                                    is_let=let, keep=not (let and drop_lets),
+                                   orig_start=round(start, 3), orig_end=round(end, 3),
+                                   orig_keep=not (let and drop_lets),
                                    note="；".join(x for x in (info, r["note"]) if x)))
     # 重發球前後一分也標成不確定：AI 常把「哪一分是重發」弄錯成隔壁那一分
     for i, p in enumerate(points):

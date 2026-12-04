@@ -98,6 +98,7 @@ class MainWindow(QMainWindow):
         self.points: list[ProjectPoint] = []
         self.current = -1
         self.undo_stack = []
+        self.redo_stack = []
         self.stop_at = None          # 播放到此時間自動暫停（播放這一段）
         self.quick_end_jump = None   # 快速檢查：開頭播完跳到結尾
         self._threads = []
@@ -149,29 +150,41 @@ class MainWindow(QMainWindow):
         self.jump_box.setFocusPolicy(Qt.NoFocus)
 
         nav = QHBoxLayout()     # 播放與跳轉
-        for w in [button("⏪ 往回", lambda: self.jump(-1), "J 或 Ctrl+←：往回跳"),
+        for w in [button("⏪ 往回 (J)", lambda: self.jump(-1), "J 或 Ctrl+←：往回跳"),
                   self.jump_box,
-                  button("往前 ⏩", lambda: self.jump(1), "L 或 Ctrl+→：往前跳"),
-                  button("◀ 上一段", lambda: self.step_segment(-1), "PageUp"),
-                  button("▶ 播放這段", self.play_segment, "空白鍵 播放／暫停"),
-                  button("快速檢查", self.quick_check, "Q：開頭、結尾各 2 秒"),
-                  button("下一段 ▶", lambda: self.step_segment(1), "PageDown")]:
+                  button("往前 ⏩ (L)", lambda: self.jump(1), "L 或 Ctrl+→：往前跳"),
+                  button("◀ 上一段 (PgUp)", lambda: self.step_segment(-1), "PageUp"),
+                  button("▶ 播放這段 (空白鍵)", self.play_segment, "空白鍵：播放／暫停"),
+                  button("快速檢查 (Q)", self.quick_check, "Q：只看開頭、結尾各 2 秒"),
+                  button("下一段 ▶ (PgDn)", lambda: self.step_segment(1), "PageDown")]:
             nav.addWidget(w)
         edit = QHBoxLayout()    # 編輯
-        for w in [button("起點 −", lambda: self.nudge("start", -STEP), "選起點後按 ←"),
-                  button("起點 +", lambda: self.nudge("start", STEP)),
-                  button("終點 −", lambda: self.nudge("end", -STEP)),
-                  button("終點 +", lambda: self.nudge("end", STEP), "選終點後按 →"),
-                  button("✔ 保留", lambda: self.decide(True), "Enter"),
-                  button("✘ 剪除", lambda: self.decide(False), "Delete"),
-                  button("＋ 新增一段", self.add_segment, "N：在目前位置新增")]:
+        for w in [button("起點 −", lambda: self.nudge("start", -STEP), "起點提早 0.25 秒（鍵盤：Tab 選起點，再按 ←）"),
+                  button("起點 +", lambda: self.nudge("start", STEP), "起點延後 0.25 秒（鍵盤：Tab 選起點，再按 →）"),
+                  button("終點 −", lambda: self.nudge("end", -STEP), "終點提早 0.25 秒（鍵盤：Tab 選終點，再按 ←）"),
+                  button("終點 +", lambda: self.nudge("end", STEP), "終點延後 0.25 秒（鍵盤：Tab 選終點，再按 →）"),
+                  button("✔ 保留 (Enter)", lambda: self.decide(True), "Enter：保留這段，跳下一段"),
+                  button("✘ 剪除 (Delete)", lambda: self.decide(False), "Delete：剪除這段，跳下一段"),
+                  button("＋ 新增一段 (N)", self.add_segment, "N：在目前播放位置新增一段")]:
             edit.addWidget(w)
+        fix = QHBoxLayout()     # 改錯
+        for w in [button("↶ 復原上一步 (Ctrl+Z)", self.undo, "Ctrl+Z：取消上一個動作（可以一直按）"),
+                  button("↷ 重做 (Ctrl+Y)", self.redo, "Ctrl+Y：把剛剛復原的動作做回來"),
+                  button("↺ 還原這一分 (R)", self.reset_point,
+                         "R：這一分的起點、終點、保留／剪除，全部回到剛匯入時 AI 給的樣子")]:
+            fix.addWidget(w)
+        hint = QLabel("快速鍵：Tab 切換起點／終點　←→ 移 0.25 秒（Shift+←→ 1 秒）　"
+                      "I／O 把起點／終點設在目前畫面　1／3／5／0 跳幾秒　F1 完整說明")
+        hint.setStyleSheet("color: #888;")
+        hint.setWordWrap(True)
+        fix.addWidget(hint, 1)
         self.status = QLabel()
 
         left = QVBoxLayout()
         left.addWidget(self.view, 1)
         left.addLayout(nav)
         left.addLayout(edit)
+        left.addLayout(fix)
         left.addWidget(self.detail)
         left.addWidget(self.status)
         right = QVBoxLayout()
@@ -197,12 +210,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         tb = self.addToolBar("工具")
-        for text, fn, key in [("開啟影片（匯入 AI 時間清單）…", self.open_video_dialog, "Ctrl+I"),
-                              ("開啟專案", self.open_project_dialog, "Ctrl+O"),
-                              ("儲存", self.save, "Ctrl+S"),
-                              ("復原", self.undo, "Ctrl+Z"),
-                              ("合併輸出…", self.export, "Ctrl+E"),
-                              ("說明", self.show_help, "F1")]:
+        for text, fn, key in [("開啟影片（匯入 AI 時間清單）… Ctrl+I", self.open_video_dialog, "Ctrl+I"),
+                              ("開啟專案 Ctrl+O", self.open_project_dialog, "Ctrl+O"),
+                              ("儲存 Ctrl+S", self.save, "Ctrl+S"),
+                              ("合併輸出… Ctrl+E", self.export, "Ctrl+E"),
+                              ("說明／快速鍵 F1", self.show_help, "F1")]:
             a = QAction(text, self)
             a.setShortcut(QKeySequence(key))
             a.triggered.connect(fn)
@@ -212,12 +224,15 @@ class MainWindow(QMainWindow):
                 Qt.Key_Enter: lambda: self.decide(True), Qt.Key_Delete: lambda: self.decide(False),
                 Qt.Key_Tab: self.toggle_edge, Qt.Key_I: lambda: self.set_edge_here("start"),
                 Qt.Key_O: lambda: self.set_edge_here("end"), Qt.Key_N: self.add_segment,
-                Qt.Key_Q: self.quick_check, Qt.Key_PageUp: lambda: self.step_segment(-1),
+                Qt.Key_Q: self.quick_check, Qt.Key_R: self.reset_point, Qt.Key_PageUp: lambda: self.step_segment(-1),
                 Qt.Key_PageDown: lambda: self.step_segment(1),
                 Qt.Key_Left: lambda: self.nudge(self.detail.active_edge, -STEP),
                 Qt.Key_Right: lambda: self.nudge(self.detail.active_edge, STEP)}
         for key, fn in keys.items():
             QShortcut(QKeySequence(key), self, activated=fn)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
+        QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.redo)
+        QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=self.redo)
         QShortcut(QKeySequence(Qt.Key_J), self, activated=lambda: self.jump(-1))
         QShortcut(QKeySequence(Qt.Key_L), self, activated=lambda: self.jump(1))
         QShortcut(QKeySequence(Qt.CTRL | Qt.Key_Left), self, activated=lambda: self.jump(-1))
@@ -285,19 +300,26 @@ class MainWindow(QMainWindow):
             self.status.setText(f"已匯入 {len(project.points)} 分。逐段確認：Enter 保留、Delete 剪除、← → 微調。")
 
     def show_help(self):
-        QMessageBox.information(self, "畫面說明", (
-            "【這是什麼】程式（或 AI）認為「在打球」的段落，請你逐段確認。\n\n"
-            "【左上角色塊】目前第幾段、從幾秒到幾秒、信心、你的決定。\n"
-            "【右邊清單】每一列是一段；最後一欄是你的決定（保留／剪除）。\n"
-            "【信心】🟢 有把握　🟡 不太確定　🔴 可能判斷錯（優先檢查）。\n"
-            "【下方波形】目前這段放大：咖啡色＝要保留的範圍，兩條白線＝起點／終點（可拖曳），紅線＝播放位置。\n"
-            "【最底下整條】整場總覽，色塊是各段，灰色＝已剪除，點一下跳過去。\n\n"
-            "【怎麼做】\n"
-            "1. 按「▶ 播放這段」看這段是不是真的在打球。\n"
-            "2. 是 → Enter（保留，跳下一段）；不是 → Delete（剪除，跳下一段）。\n"
-            "3. 開始或結束不準 → ← → 移動（Tab 切換起點／終點），或播到正確位置按 I（起點）／O（終點）。\n"
-            "4. 漏掉的球 → 用 J／L 或總覽找到那裡，按 N 新增一段。\n"
-            "5. 全部看完 → 工具列「合併輸出…」。\n\n"
+        QMessageBox.information(self, "說明與快速鍵", (
+            "【畫面】右邊清單每一列是一分；🟢 有把握　🟡 不太確定　🔴 優先檢查（重發球一律 🔴）。\n"
+            "下方波形：咖啡色＝要保留的範圍，兩條白線＝起點／終點（可用滑鼠拖曳），紅線＝播放位置。\n"
+            "最底下整條：整場總覽，灰色＝已剪除，點一下跳過去。\n\n"
+            "【播放】\n"
+            "  空白鍵　播放／暫停\n"
+            "  J／L（或 Ctrl+←／→）　往回／往前跳；1、3、5、0 切換跳 1／3／5／10 秒\n"
+            "  PageUp／PageDown　上一段／下一段（勾「只看有問題的」會跳過 🟢）\n"
+            "  Q　快速檢查（只看開頭、結尾各 2 秒）\n\n"
+            "【決定】\n"
+            "  Enter　保留，跳下一段　　Delete　剪除，跳下一段\n"
+            "  N　在目前位置新增一段（補漏掉的球）\n\n"
+            "【調整起點／終點】\n"
+            "  Tab　切換要調整的是起點還是終點（波形上會標示）\n"
+            "  ←／→　移 0.25 秒；Shift+←／→　移 1 秒\n"
+            "  I／O　把起點／終點直接設在目前畫面的位置\n\n"
+            "【改錯了】\n"
+            "  Ctrl+Z　復原上一步（可以一直按）　　Ctrl+Y　重做\n"
+            "  R　這一分全部還原成剛匯入時 AI 給的時間\n\n"
+            "【檔案】Ctrl+I 開啟影片（匯入 AI 時間清單）　Ctrl+O 開啟專案　Ctrl+S 儲存　Ctrl+E 合併輸出\n"
             "每次修改都會自動存檔，可以隨時關掉下次繼續。"))
 
     def run_analysis(self, video, calibration, max_players, project_path):
@@ -340,6 +362,10 @@ class MainWindow(QMainWindow):
             save_project(self.project, path)
         self.points = sorted(self.project.points, key=lambda p: p.clip_start)
         self.project.points = self.points
+        self.undo_stack, self.redo_stack = [], []
+        for p in self.points:   # 舊版專案：沒改過的分，用目前的時間當原始時間
+            if p.orig_start is None and not p.edited:
+                p.orig_start, p.orig_end, p.orig_keep = p.clip_start, p.clip_end, p.keep
         source = proxy_path(path) if os.path.isfile(proxy_path(path)) else self.project.video
         self.player.setSource(QUrl.fromLocalFile(os.path.abspath(source)))
         self.overview.set_data(self.project.duration, self.points)
@@ -394,11 +420,42 @@ class MainWindow(QMainWindow):
     def _snapshot(self):
         self.undo_stack.append((copy.deepcopy(self.points), self.current))
         self.undo_stack = self.undo_stack[-200:]
+        self.redo_stack.clear()
 
     def undo(self):
-        if self.undo_stack:
-            self.points[:], self.current = self.undo_stack.pop()
-            self._changed()
+        if not self.undo_stack:
+            self.status.setText("沒有可以復原的步驟了。")
+            return
+        self.redo_stack.append((copy.deepcopy(self.points), self.current))
+        self.points[:], self.current = self.undo_stack.pop()
+        self._changed()
+        self.status.setText(f"已復原上一步（還可以再復原 {len(self.undo_stack)} 步；Ctrl+Y 重做）。")
+
+    def redo(self):
+        if not self.redo_stack:
+            self.status.setText("沒有可以重做的步驟。")
+            return
+        self.undo_stack.append((copy.deepcopy(self.points), self.current))
+        self.points[:], self.current = self.redo_stack.pop()
+        self._changed()
+        self.status.setText("已重做。")
+
+    def reset_point(self):
+        """這一分回到剛匯入時 AI 給的起點、終點與保留／剪除。"""
+        if self.current < 0:
+            return
+        p = self.points[self.current]
+        if p.orig_start is None or p.orig_end is None:
+            self.status.setText("這一分沒有原始時間可以還原（手動新增的，或舊版專案）。改錯請按 Ctrl+Z 復原。")
+            return
+        self._snapshot()
+        p.clip_start, p.clip_end = p.orig_start, p.orig_end
+        if p.orig_keep is not None:
+            p.keep = p.orig_keep
+        p.edited = False
+        self._changed()
+        self.seek(p.clip_start)
+        self.status.setText(f"這一分已還原成 AI 原本的時間：{fmt(p.clip_start)} ～ {fmt(p.clip_end)}（Ctrl+Z 可以取消還原）。")
 
     # ---- 清單 ----
     def refresh_table(self):
@@ -528,6 +585,7 @@ class MainWindow(QMainWindow):
         self.detail.active_edge = edge
         self._changed()
         self.seek(p.clip_start if edge == "start" else max(p.clip_start, p.clip_end - 1.5))
+        self._edit_hint(p, edge)
 
     def _set_edge(self, p, edge, t):
         t = min(max(0.0, t), self.project.duration)
@@ -557,6 +615,12 @@ class MainWindow(QMainWindow):
             self._set_edge(self.points[self.current], edge, self.player.position() / 1000)
             self.detail.active_edge = edge
             self._changed()
+            self._edit_hint(self.points[self.current], edge)
+
+    def _edit_hint(self, p, edge):
+        t = p.clip_start if edge == "start" else p.clip_end
+        self.status.setText(f"{'起點' if edge == 'start' else '終點'}改成 {fmt(t)}。"
+                            "改錯了：Ctrl+Z 復原上一步，或 R 還原成 AI 原本的時間。")
 
     def decide(self, keep):
         if self.current >= 0:
