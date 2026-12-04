@@ -197,7 +197,7 @@ class MainWindow(QMainWindow):
 
         tb = self.addToolBar("工具")
         for text, fn, key in [("開啟影片…", self.open_video_dialog, "Ctrl+Shift+O"),
-                              ("匯入 AI 時間清單…", self.import_list_dialog, "Ctrl+I"),
+                              ("匯入 AI 時間清單…", lambda: self.import_list_dialog(), "Ctrl+I"),
                               ("開啟專案", self.open_project_dialog, "Ctrl+O"),
                               ("儲存", self.save, "Ctrl+S"),
                               ("復原", self.undo, "Ctrl+Z"),
@@ -253,7 +253,9 @@ class MainWindow(QMainWindow):
         dlg = NewProjectDialog(video, info, self)
         if not dlg.exec():
             return
-        if dlg.mode == "manual":
+        if dlg.mode == "import":
+            self.import_list_dialog(video)
+        elif dlg.mode == "manual":
             from rally_editor.project import Project
             save_project(Project(os.path.abspath(video), info.duration, []), project_path)
             self.load(project_path)
@@ -261,12 +263,13 @@ class MainWindow(QMainWindow):
         else:
             self.run_analysis(video, dlg.calibration, dlg.max_players, project_path)
 
-    def import_list_dialog(self):
+    def import_list_dialog(self, video=None):
         """選影片 → 貼上 AI 時間清單 → 建立專案 → 微調。"""
         from rally_editor.gui.dialogs import ImportListDialog
         from rally_editor.video_info import probe
-        video, _ = QFileDialog.getOpenFileName(self, "選擇這份時間清單對應的比賽影片", "",
-                                               "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
+        if not video:
+            video, _ = QFileDialog.getOpenFileName(self, "選擇這份時間清單對應的比賽影片", "",
+                                                   "影片 (*.mp4 *.mov *.MOV *.MP4 *.m4v *.mkv *.avi)")
         if not video:
             return
         dlg = ImportListDialog(video, probe(video, check_silence=False).duration, self)

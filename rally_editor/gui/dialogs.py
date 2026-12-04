@@ -249,6 +249,9 @@ class NewProjectDialog(QDialog):
         self.analyze_button.clicked.connect(lambda: self._finish("analyze"))
         manual = QPushButton("不分析，自己標")
         manual.clicked.connect(lambda: self._finish("manual"))
+        import_ai = QPushButton("匯入 AI 時間清單…（建議）")
+        import_ai.setToolTip("把 Gemini 等 AI 判斷的時間清單貼上，直接開始微調（不需要標定）")
+        import_ai.clicked.connect(lambda: self._finish("import"))
 
         layout = QVBoxLayout(self)
         layout.addWidget(title)
@@ -263,10 +266,13 @@ class NewProjectDialog(QDialog):
         row.addWidget(old_cal)
         layout.addLayout(row)
         layout.addWidget(self.cal_label)
-        note = QLabel("自動分析大約需要影片長度的 1～2 倍時間（看電腦速度）；中途關掉程式，下次會從中斷處繼續。")
+        note = QLabel("已經有 AI 判斷的時間清單 → 按左下「匯入 AI 時間清單」。\n"
+                      "要讓程式自己分析 → 選單打／雙打、建立標定，再按「開始自動分析」"
+                      "（大約需要影片長度的 1～2 倍時間；中途關掉，下次會從中斷處繼續）。")
         note.setWordWrap(True)
         layout.addWidget(note)
         row = QHBoxLayout()
+        row.addWidget(import_ai)
         row.addWidget(manual)
         row.addStretch(1)
         row.addWidget(self.analyze_button)
