@@ -22,13 +22,28 @@ def main() -> int:
                 "1,,0:02.5,,near,high,\n2,0:05.0,0:08.0,0:09.0,far,low,測試\n")
     steps = [("version", ["--version"]),
              ("import", ["import", "smoke/test.mp4", "smoke/ai_list.csv", "-o", "smoke/ai_project.json"]),
+             ("title_card", None),
+             ("export", ["export", "smoke/ai_project.json", "-o", "smoke/ai_export.mp4", "--preset", "ultrafast"]),
              ("info", ["info", "smoke/test.mp4"]),
              ("cut", ["cut", "smoke/test.mp4", "-o", "smoke/cut.mp4", "-s", "1-3,5-7", "--preset", "ultrafast"]),
              ("calib", ["calib", "smoke/test.mp4", "-t", "2", "-o", "smoke/test_calib.json",
                         "--table", "300,300 900,300 1000,600 200,600"]),
              ("rallies", ["rallies", "smoke/test.mp4", "-c", "smoke/test_calib.json", "--max-players", "2",
                           "--project", "smoke/test_project.json"])]
+    def add_title_card():   # 匯入後在專案裡加上片頭設定，下一步 export 會把片頭加在最前面
+        import json
+        with open("smoke/ai_project.json", encoding="utf-8") as f:
+            d = json.load(f)
+        d.setdefault("settings", {})["title_card"] = {
+            "enabled": True, "title": "2026全國菁英賽(北區)", "subtitle": "13歲女生組第一次賽", "badge": "冠軍戰",
+            "left_name": "周品忻", "left_team": "東興國中", "right_name": "陳琦恩", "right_team": "海山高中",
+            "seconds": 2.0}
+        with open("smoke/ai_project.json", "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
     for name, args in steps:
+        if args is None:
+            add_title_card()
+            continue
         log = os.path.abspath(f"smoke/{name}.log")
         env = dict(os.environ, RALLY_LOG=log)
         r = subprocess.run([exe, "--cli"] + args, env=env, timeout=600)
@@ -44,6 +59,9 @@ def main() -> int:
         annotate("smoke gui", f"視窗介面沒有成功開啟（exit {r.returncode}）")
         return 1
     print("視窗介面截圖 OK", flush=True)
+    if not os.path.isfile("smoke/ai_export_片頭.png"):
+        annotate("smoke title card", "輸出時沒有產生片頭圖")
+        return 1
 
     # 播放測試：一般 H.264，以及 iPhone 那種 10-bit HEVC（還沒有預覽影片時直接播原影片）
     subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",

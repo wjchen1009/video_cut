@@ -284,6 +284,7 @@ class MainWindow(QMainWindow):
         add(m, "開啟專案…", self.open_project_dialog, "Ctrl+O")
         add(m, "儲存", self.save, "Ctrl+S")
         m.addSeparator()
+        add(m, "片頭設定…（比賽名稱、選手）", self.title_card_dialog, "Ctrl+T")
         add(m, "合併輸出…", self.export, "Ctrl+E")
         m.addSeparator()
         add(m, "重新製作預覽影片（播放怪怪的時候用）", self.rebuild_proxy)
@@ -942,6 +943,19 @@ class MainWindow(QMainWindow):
         self._changed()
         self.select(self.current)
 
+    def title_card_dialog(self):
+        if not self.project:
+            QMessageBox.information(self, "片頭設定", "請先開啟影片或專案。")
+            return
+        from rally_editor.gui.dialogs import TitleCardDialog
+        dlg = TitleCardDialog(self.project, self.player.position() / 1000, self)
+        if dlg.exec():
+            card = dlg.result_card()
+            self.project.settings["title_card"] = card.to_dict()
+            self.save()
+            self.status.setText("片頭已設定，輸出時會加在最前面。" if card.enabled and card.has_content
+                                else "片頭已儲存（目前不會加到輸出影片）。")
+
     # ---- 輸出 ----
     def export(self):
         if not self.project:
@@ -992,7 +1006,10 @@ class MainWindow(QMainWindow):
 
         def finished(records):
             dlg.close()
-            QMessageBox.information(self, "完成", f"已輸出 {len(records)} 段：\n{out}\n時間碼清單在同一個資料夾。")
+            card = self.project.settings.get("title_card") or {}
+            extra = f"\n片頭 {card.get('seconds', 3):g} 秒（片頭圖另存為 _片頭.png）" if card.get("enabled") and any(
+                card.get(k) for k in ("title", "subtitle", "badge", "left_name", "right_name")) else ""
+            QMessageBox.information(self, "完成", f"已輸出 {len(records)} 段：\n{out}{extra}\n時間碼清單在同一個資料夾。")
 
         def failed(msg):
             dlg.close()

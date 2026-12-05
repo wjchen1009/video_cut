@@ -427,3 +427,128 @@ class ImportListDialog(QDialog):
         self.result.setText(msg)
         self.project = project if n else None
         self.ok.setEnabled(n > 0)
+
+
+class TitleCardDialog(QDialog):
+    """片頭設定：填比賽名稱、組別、標籤、雙方選手與單位，右邊即時預覽。"""
+
+    def __init__(self, project, current_time: float, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QCheckBox, QFormLayout, QLineEdit
+        from rally_editor.titlecard import TitleCard
+        self.setWindowTitle("片頭設定")
+        self.resize(1200, 640)
+        self.project = project
+        self.card = TitleCard.from_dict(project.settings.get("title_card"))
+        if not self.card.has_content and not project.settings.get("title_card"):
+            self.card.enabled = True
+        kept = sorted((p for p in project.points if p.keep), key=lambda p: p.clip_start)
+        self.default_bg = kept[0].clip_start + 1.0 if kept else 1.0
+        self.current_time = current_time
+        self._bg_cache = {}
+
+        self.enabled = QCheckBox("輸出時在最前面加上片頭")
+        self.enabled.setChecked(self.card.enabled)
+        self.edits = {}
+        form = QFormLayout()
+        form.addRow(self.enabled)
+        for key, label, hint in (("title", "比賽名稱", "例如：2026全國菁英賽(北區)"),
+                                 ("subtitle", "組別／場次", "例如：13歲女生組第一次賽"),
+                                 ("badge", "右上角標籤", "例如：冠軍戰（不需要就留空）"),
+                                 ("left_name", "左邊選手", "雙打可寫：王小明／李大華"),
+                                 ("left_team", "左邊單位", "例如：東興國中（不用打括號）"),
+                                 ("right_name", "右邊選手", ""),
+                                 ("right_team", "右邊單位", "例如：海山高中")):
+            e = QLineEdit(getattr(self.card, key))
+            e.setPlaceholderText(hint)
+            e.textChanged.connect(self._schedule)
+            self.edits[key] = e
+            form.addRow(label, e)
+        self.seconds = QDoubleSpinBox()
+        self.seconds.setRange(1.0, 10.0)
+        self.seconds.setSingleStep(0.5)
+        self.seconds.setDecimals(1)
+        self.seconds.setSuffix(" 秒")
+        self.seconds.setValue(self.card.seconds)
+        form.addRow("片頭長度", self.seconds)
+        self.bg_label = QLabel()
+        bg_now = QPushButton("用目前畫面當背景")
+        bg_now.clicked.connect(self._bg_current)
+        bg_reset = QPushButton("預設（第一分）")
+        bg_reset.clicked.connect(self._bg_default)
+        row_bg = QHBoxLayout()
+        row_bg.addWidget(self.bg_label, 1)
+        row_bg.addWidget(bg_now)
+        row_bg.addWidget(bg_reset)
+        form.addRow("背景畫面", row_bg)
+        tip = QLabel("片頭圖輸出時也會另存一份「_片頭.png」，可以拿去當 YouTube 縮圖。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #888;")
+        form.addRow(tip)
+
+        self.preview = QLabel("預覽產生中…")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumSize(720, 405)
+        self.preview.setStyleSheet("background: #111; color: #aaa;")
+        ok = QPushButton("儲存")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(ok)
+        buttons.addWidget(cancel)
+        left = QVBoxLayout()
+        left.addLayout(form)
+        left.addStretch(1)
+        left.addLayout(buttons)
+        main = QHBoxLayout(self)
+        main.addLayout(left, 2)
+        main.addWidget(self.preview, 3)
+        from PySide6.QtCore import QTimer
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._render)
+        self.bg_time = self.card.bg_time
+        self._update_bg_label()
+        self._schedule()
+
+    def _update_bg_label(self):
+        t = self.default_bg if self.bg_time is None else self.bg_time
+        self.bg_label.setText(("預設：" if self.bg_time is None else "") + fmt(t))
+
+    def _bg_current(self):
+        self.bg_time = round(self.current_time, 2)
+        self._update_bg_label()
+        self._schedule()
+
+    def _bg_default(self):
+        self.bg_time = None
+        self._update_bg_label()
+        self._schedule()
+
+    def _schedule(self, *_):
+        self._timer.start(250)
+
+    def result_card(self):
+        from rally_editor.titlecard import TitleCard
+        return TitleCard(enabled=self.enabled.isChecked(),
+                         **{k: e.text().strip() for k, e in self.edits.items()},
+                         seconds=float(self.seconds.value()), bg_time=self.bg_time)
+
+    def _render(self):
+        from rally_editor.titlecard import render_card
+        t = self.default_bg if self.bg_time is None else self.bg_time
+        try:
+            if t not in self._bg_cache:
+                self._bg_cache[t] = extract_frame(self.project.video, t)
+            bg = self._bg_cache[t]
+            img = render_card(bg, self.result_card(), (1280, int(1280 * bg.height / bg.width)))
+        except Exception as e:   # 顯示給使用者
+            self.preview.setText(f"預覽失敗：{e}")
+            return
+        q = QImage(img.tobytes(), img.width, img.height, img.width * 3, QImage.Format_RGB888).copy()
+        from PySide6.QtGui import QPixmap
+        pm = QPixmap.fromImage(q).scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.preview.setPixmap(pm)

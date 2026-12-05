@@ -110,6 +110,19 @@ def load_project(path: str) -> Project:
     return project
 
 
+def make_card_image(project: "Project", card, video: str, out_png: str) -> str:
+    """用原影片的一格當背景畫出片頭，存成 PNG（也留給使用者看）。"""
+    from rally_editor.calibration import extract_frame
+    from rally_editor.titlecard import render_card
+    from rally_editor.video_info import probe
+    info = probe(video, check_silence=False)
+    kept = sorted((p for p in project.points if p.keep), key=lambda p: p.clip_start)
+    t = card.bg_time if card.bg_time is not None else (kept[0].clip_start + 1.0 if kept else 1.0)
+    bg = extract_frame(video, min(max(0.0, t), max(0.0, info.duration - 0.5)))
+    render_card(bg, card, info.display_size).save(out_png)
+    return out_png
+
+
 def export_project(project: Project, output: str, settings: EncodeSettings | None = None,
                    video: str | None = None, progress=None, percent=None) -> list[ClipRecord]:
     """依專案輸出剪輯版影片與時間碼清單（只輸出 keep 的分）。回傳時間碼清單的每一列。"""
@@ -117,7 +130,15 @@ def export_project(project: Project, output: str, settings: EncodeSettings | Non
     kept = sorted((p for p in project.points if p.keep), key=lambda p: p.clip_start)
     if not kept:
         raise ValueError("專案中沒有要輸出的分（keep 都是 false）")
-    cut = cut_video(video, [Segment(p.clip_start, p.clip_end) for p in kept], output, settings, progress, percent)
+    intro = None
+    card_png = None
+    from rally_editor.titlecard import TitleCard
+    card = TitleCard.from_dict(project.settings.get("title_card"))
+    if card.enabled and card.has_content and card.seconds > 0:
+        card_png = make_card_image(project, card, video, os.path.splitext(output)[0] + "_片頭.png")
+        intro = (card_png, float(card.seconds))
+    cut = cut_video(video, [Segment(p.clip_start, p.clip_end) for p in kept], output, settings, progress, percent,
+                    intro=intro)
     records = []
     for c in cut:
         inside = [p for p in kept if c.source.start - 1e-6 <= p.clip_start and p.clip_end <= c.source.end + 1e-6]

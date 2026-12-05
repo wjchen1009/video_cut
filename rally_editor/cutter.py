@@ -157,12 +157,14 @@ def _concat(parts: list[str], output: str) -> None:
 def cut_video(input_path: str, segments: list[Segment], output: str,
               settings: EncodeSettings | None = None,
               progress: Callable[[int, int, Segment], None] | None = None,
-              percent: Callable[[float], None] | None = None) -> list[CutClip]:
+              percent: Callable[[float], None] | None = None,
+              intro: tuple[str, float] | None = None) -> list[CutClip]:
     """依時間區間剪出影片，回傳每段的原影片時間與剪輯版時間。
 
     每段編碼後的長度會因聲音封包對齊而比區間略長（約數十毫秒），
     剪輯版時間用實際長度累加，避免長影片時間碼越來越偏。
     percent(0～100) 依「已編碼的秒數／總秒數」回報整體進度（接合約佔最後 1%）。
+    intro=(片頭圖檔, 秒數)：在最前面加片頭，剪輯版時間全部往後移片頭的長度。
     """
     settings = settings or EncodeSettings()
     info = probe(input_path, check_silence=False)
@@ -189,6 +191,14 @@ def cut_video(input_path: str, segments: list[Segment], output: str,
             length = _media_duration(part)
             clips.append(CutClip(seg, edited, edited + length))
             edited += length
+        if intro:
+            from rally_editor.titlecard import encode_intro
+            intro_part = os.path.join(tmp, "intro.mp4")
+            encode_intro(intro[0], intro[1], parts[0], intro_part, _video_codec_args(info, settings),
+                         _color_args(info), info.color_space, info.is_full_range, settings.audio_bitrate)
+            shift = _media_duration(intro_part)
+            parts.insert(0, intro_part)
+            clips = [CutClip(c.source, c.edited_start + shift, c.edited_end + shift) for c in clips]
         _concat(parts, output)
     if percent:
         percent(100.0)
