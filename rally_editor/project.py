@@ -40,6 +40,7 @@ class ProjectPoint:
     orig_start: float | None = None   # 匯入時（AI）的原始範圍與決定，「還原這一分」用
     orig_end: float | None = None
     orig_keep: bool | None = None
+    ai: dict = field(default_factory=dict)   # AI 給的其他資訊（局、比分、發球方、翻分板、裁判示意），計分用
 
 
 @dataclass

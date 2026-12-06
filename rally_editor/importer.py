@@ -23,7 +23,9 @@ from rally_editor.project import Project, ProjectPoint
 from rally_editor.timecodes import UNKNOWN
 
 FIELDS = ["point", "type", "serve_toss", "last_hit", "umpire_or_scoreboard", "game", "score_after", "winner",
-          "confidence", "note"]
+          "server", "board_after", "umpire_signal", "confidence", "note"]
+PREV_FIELDS = ["point", "type", "serve_toss", "last_hit", "umpire_or_scoreboard", "game", "score_after", "winner",
+               "confidence", "note"]   # v0.20 的 10 欄格式
 OLD_FIELDS = ["point", "serve_toss", "last_hit", "umpire_or_scoreboard", "winner", "confidence", "note"]
 ALIASES = {
     "point": ["point", "no", "#", "分", "編號", "第幾分"],
@@ -36,6 +38,9 @@ ALIASES = {
     "type": ["type", "event_type", "類型"],
     "game": ["game", "局", "局數"],
     "score_after": ["score_after", "score", "比分"],
+    "server": ["server", "發球方"],
+    "board_after": ["board_after", "board", "翻分板"],
+    "umpire_signal": ["umpire_signal", "裁判示意", "裁判手勢"],
 }
 CONFIDENCE = {"high": "🟢", "高": "🟢", "medium": "🟡", "mid": "🟡", "中": "🟡", "low": "🔴", "低": "🔴"}
 WINNER = {"near": "近端", "far": "遠端", "left": "左方", "right": "右方", "unknown": UNKNOWN, "": UNKNOWN}
@@ -80,13 +85,16 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
             if h:
                 header = h
                 continue
-            header = {f: i for i, f in enumerate(FIELDS if len(cells) >= len(FIELDS) else OLD_FIELDS)}
+            layout = (FIELDS if len(cells) >= len(FIELDS) else
+                      PREV_FIELDS if len(cells) >= len(PREV_FIELDS) else OLD_FIELDS)
+            header = {f: i for i, f in enumerate(layout)}
         get = lambda f: cells[header[f]].strip() if f in header and header[f] < len(cells) else ""
         try:
             row = {"toss": parse_time(get("serve_toss")), "last_hit": parse_time(get("last_hit")),
                    "event": parse_time(get("umpire_or_scoreboard")), "winner": get("winner"),
                    "confidence": get("confidence"), "note": get("note"), "label": get("point"),
-                   "type": get("type").lower(), "game": get("game"), "score": get("score_after")}
+                   "type": get("type").lower(), "game": get("game"), "score": get("score_after"),
+                   "ai": {k: get(k).lower() for k in ("server", "board_after", "umpire_signal") if get(k)}}
         except ValueError as e:
             warnings.append(f"第 {lineno} 行略過：{e}")
             continue
@@ -155,6 +163,8 @@ def build_project_from_list(video: str, duration: float, rows: list[dict], lead:
                                    is_let=let, keep=not (let and drop_lets),
                                    orig_start=round(start, 3), orig_end=round(end, 3),
                                    orig_keep=not (let and drop_lets),
+                                   ai=dict(r.get("ai") or {}, **{k: v for k, v in (("game", r.get("game")),
+                                                                ("score_after", r.get("score"))) if v}),
                                    note="；".join(x for x in (info, r["note"]) if x)))
     # 重發球前後一分也標成不確定：AI 常把「哪一分是重發」弄錯成隔壁那一分
     for i, p in enumerate(points):
