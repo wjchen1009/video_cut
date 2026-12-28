@@ -28,11 +28,11 @@ PREV_FIELDS = ["point", "type", "serve_toss", "last_hit", "umpire_or_scoreboard"
                "confidence", "note"]   # v0.20 的 10 欄格式
 OLD_FIELDS = ["point", "serve_toss", "last_hit", "umpire_or_scoreboard", "winner", "confidence", "note"]
 ALIASES = {
-    "point": ["point", "no", "#", "分", "編號", "第幾分"],
-    "serve_toss": ["serve_toss", "toss", "serve", "start", "拋球", "發球", "開始"],
-    "last_hit": ["last_hit", "lasthit", "end", "最後一拍", "結束"],
+    "point": ["point", "no", "#", "分", "編號", "第幾分", "回合", "回合數"],
+    "serve_toss": ["serve_toss", "toss", "serve", "start", "拋球", "發球", "開始", "開始時間", "拋球時間"],
+    "last_hit": ["last_hit", "lasthit", "end", "最後一拍", "結束", "結束時間", "最後一拍時間"],
     "umpire_or_scoreboard": ["umpire_or_scoreboard", "umpire", "scoreboard", "裁判", "計分板", "裁判／計分板"],
-    "winner": ["winner", "得分", "得分方"],
+    "winner": ["winner", "得分", "得分方", "勝方", "勝方/狀態", "勝方／狀態", "得分方/狀態"],
     "confidence": ["confidence", "信心", "把握"],
     "note": ["note", "notes", "備註", "說明"],
     "type": ["type", "event_type", "類型"],
@@ -85,6 +85,11 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
             if h:
                 header = h
                 continue
+            if not any(ch.isdigit() for ch in line):
+                warnings.append("看不懂欄位名稱「" + line.strip()[:80] + "」：這不是提示詞指定的格式，"
+                                "沒有匯入任何一分。請確認 AI 用的是本程式的提示詞（第一行應該是 "
+                                "point,type,serve_toss,last_hit,…）。")
+                return [], warnings
             layout = (FIELDS if len(cells) >= len(FIELDS) else
                       PREV_FIELDS if len(cells) >= len(PREV_FIELDS) else OLD_FIELDS)
             header = {f: i for i, f in enumerate(layout)}
@@ -116,8 +121,12 @@ LET_WORDS = ("重發", "let")
 
 def is_let(row: dict) -> bool:
     """有 type 欄位就看 type（let／重發）；沒有才從備註找「重發」。"""
+    if row.get("winner", "").strip().lower() in ("let", "重發", "重發球"):
+        return True
     if row.get("type"):
         return row["type"] in ("let", "重發", "重發球")
+    if row.get("winner", "").strip().lower() not in ("", "unknown", "?", "不明", "未知"):
+        return False   # 已經寫了誰得分，就不是重發（備註「重發後多拍對拉」之類不算）
     return any(w in (row.get("note") or "").lower() for w in LET_WORDS)
 
 
